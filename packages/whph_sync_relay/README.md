@@ -9,6 +9,16 @@ cannot decrypt. It does see sync metadata (table names, row ids, member ids,
 sizes, timing) — the full enumeration is in the app repo's
 `.agents/changes/0002-self-hosted-sync-relay/spec.md` (FR-120).
 
+## Docker Setup
+
+1. Place your static key in `static.key` (with `chmod 0600`) and group tokens in `tokens.txt`.
+2. Run via Docker Compose:
+   ```sh
+   docker compose up -d
+   ```
+
+Pre-built Docker images are published automatically to `ghcr.io/ahmet-cetinkaya/whph-sync-relay` on release tags.
+
 ## Setup (five minutes, no Docker, no TLS certificate)
 
 1. Get the binary (build once with the Dart SDK that matches the repo):
