@@ -18,6 +18,10 @@ final class RelayConfig {
     this.idleMailboxReclaimAfter = const Duration(days: 7),
     this.dormantAfter = const Duration(days: 30),
     this.reclaimAfter = const Duration(days: 90),
+    this.sessionDeadline = const Duration(minutes: 15),
+    this.maxIngestEnvelopesPerSession = 20000,
+    this.maxIngestBytesPerSession = 128 * 1024 * 1024,
+    this.maxTrackedSources = 4096,
   });
 
   /// Most simultaneous client connections (FR-103 hardening).
@@ -51,6 +55,19 @@ final class RelayConfig {
 
   /// Reclaim dormant group storage after this long (FR-110).
   final Duration reclaimAfter;
+
+  /// Total lifetime of one connection however active it is (FR-103).
+  final Duration sessionDeadline;
+
+  /// Most envelopes one session may push (FR-103 per-session ingest cap).
+  final int maxIngestEnvelopesPerSession;
+
+  /// Most envelope bytes one session may push.
+  final int maxIngestBytesPerSession;
+
+  /// Source addresses remembered for handshake pacing; older entries are
+  /// dropped beyond this.
+  final int maxTrackedSources;
 }
 
 /// The relay's credentials, loaded once at startup.

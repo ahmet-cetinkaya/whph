@@ -7,6 +7,7 @@ environment:
   sdk: ^3.5.3
 
 dependencies:
+  crypto: ^3.0.3
   whph_sync_core:
     path: ../whph_sync_core
 

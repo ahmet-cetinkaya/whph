@@ -119,4 +119,56 @@ void main() {
     final second = MailboxStore(dir, config);
     expect(second.lastCompletedSession, stamp);
   });
+
+  test('pins persist across a restart and refuse a different static (M1)', () {
+    final dir = Directory('${tempDir.path}/pins');
+    final first = MailboxStore(dir, config);
+    expect(first.checkOrPin('A', 'aa'), isTrue);
+    expect(first.checkOrPin('A', 'bb'), isFalse);
+
+    final second = MailboxStore(dir, config);
+    expect(second.checkOrPin('A', 'bb'), isFalse, reason: 'the pin survived the restart');
+    expect(second.checkOrPin('A', 'aa'), isTrue);
+  });
+
+  test('pins are bounded by the mailbox cap (M1)', () {
+    final store = newStore();
+    for (final id in ['m1', 'm2', 'm3']) {
+      expect(store.checkOrPin(id, 'aa'), isTrue);
+    }
+    expect(() => store.checkOrPin('m4', 'aa'), throwsA(isA<MailboxCapExceeded>()));
+  });
+
+  test('member ids never escape the mailbox directory and never collide (M7)', () {
+    final store = MailboxStore(Directory('${tempDir.path}/group1'), const RelayConfig());
+    final root = '${tempDir.path}/group1/mailbox';
+    for (final id in ['..', '.', 'a/b', 'a_b', '../x']) {
+      expect(store.mailboxFor(id).parent.path, root, reason: id);
+    }
+    expect(store.mailboxFor('a/b').path, isNot(store.mailboxFor('a_b').path));
+    expect(store.memberIds(), containsAll(['..', '.', 'a/b', 'a_b', '../x']));
+    expect(MailboxStore.isValidMemberId(''), isFalse);
+    expect(MailboxStore.isValidMemberId('a\nb'), isFalse);
+    expect(MailboxStore.isValidMemberId('x' * (MailboxStore.maxMemberIdBytes + 1)), isFalse);
+  });
+
+  test('writes leave no temporary files and a stray temp file is never served (M3)', () {
+    final store = newStore();
+    store.store('m1', origin(1), 1, 1, frame(10));
+    final box = store.mailboxFor('m1');
+    expect(box.listSync().whereType<File>().map((f) => f.path), everyElement(endsWith('.env')));
+
+    File('${box.path}/${'01' * 16}-9-10.env.tmp').writeAsBytesSync([1, 2, 3]);
+    expect(store.load('m1').map((e) => e.fromSeq), [1]);
+  });
+
+  test('a group turns dormant in meta.json at 30 days, before reclaim (L5)', () {
+    final dir = Directory('${tempDir.path}/dormant');
+    final store = MailboxStore(dir, const RelayConfig());
+    store.recordCompletedSession();
+    store.backdateLastSessionForTest(const Duration(days: 35));
+    store.sweep();
+    expect(store.isDormantNoted, isTrue);
+    expect(MailboxStore(dir, const RelayConfig()).isDormantNoted, isTrue, reason: 'persisted in meta.json');
+  });
 }

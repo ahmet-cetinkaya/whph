@@ -1,13 +1,19 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:whph_sync_core/whph_sync_core.dart';
-import 'package:whph_sync_core/src/model/wire_bytes.dart';
 
 import 'mailbox_store.dart';
+import 'owner_only.dart';
 import 'relay_config.dart';
 import 'web_socket_transport.dart';
+
+/// Receives one log line: a reason category plus counts, never tokens, keys
+/// or envelope content (FR-109).
+typedef RelayLogSink = void Function(String line);
 
 /// The relay's WebSocket endpoint (FR-101, FR-109): one sync path plus
 /// `/health`, nothing else.
@@ -19,9 +25,9 @@ import 'web_socket_transport.dart';
 /// the store-and-forward session protocol (FR-104, FR-104a): registry and
 /// vector frames are answered honestly from mailbox state; `KeyHandover` is
 /// refused (the relay leg never carries key material); inbound batch
-/// envelopes are routed to their owner's mailbox by the envelope's `node`
-/// member id (cleartext metadata, FR-120); the member's stored envelopes are
-/// streamed back and deleted on ack (FR-106).
+/// envelopes and their manifests are stored for every other member of the
+/// group (never back to the pusher or the author); the member's stored
+/// envelopes are streamed back and deleted on ack (FR-106).
 final class RelayServer {
   RelayServer({
     required this.credentials,
@@ -29,8 +35,10 @@ final class RelayServer {
     this.config = const RelayConfig(),
     this.port = 8787,
     this.bindAddress,
+    this.log,
   }) {
     stateDirectory.createSync(recursive: true);
+    restrictToOwner(stateDirectory);
   }
 
   final RelayCredentials credentials;
@@ -38,12 +46,13 @@ final class RelayServer {
   final RelayConfig config;
   final int port;
   final InternetAddress? bindAddress;
+  final RelayLogSink? log;
 
   HttpServer? _server;
+  Timer? _sweepTimer;
   int _activeTotal = 0;
   final _perSource = <String, int>{};
   final _lastHandshakePerSource = <String, DateTime>{};
-  final _memberStaticPins = <String, String>{}; // '<tokenHex>|<memberId>' → client static hex
   final _stores = <String, MailboxStore>{};
 
   bool get isRunning => _server != null;
@@ -51,16 +60,27 @@ final class RelayServer {
 
   Future<void> start() async {
     if (_server != null) return;
+    _openExistingGroups();
     final server = await HttpServer.bind(bindAddress ?? InternetAddress.anyIPv6, port);
     _server = server;
     unawaited(_serve(server));
-    unawaited(_sweepLoop());
+    sweepNow();
+    _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
   Future<void> stop() async {
     final server = _server;
     _server = null;
+    _sweepTimer?.cancel();
     await server?.close(force: true);
+  }
+
+  /// Runs the dormancy and idle-mailbox sweep over every group (FR-107,
+  /// FR-110), including groups not seen since the last restart.
+  void sweepNow() {
+    for (final store in _stores.values) {
+      store.sweep();
+    }
   }
 
   // --- HTTP layer ------------------------------------------------------------
@@ -80,28 +100,34 @@ final class RelayServer {
         return;
       }
       if (request.uri.path != '/sync' || !WebSocketTransformer.isUpgradeRequest(request)) {
-        return _refuse(request, HttpStatus.notFound);
+        return _refuse(request, HttpStatus.notFound, 'not-found');
       }
-      if (!_tryAdmit(source)) return _refuse(request, HttpStatus.serviceUnavailable);
-      if (!_handshakeAdmitted(source)) return _refuse(request, HttpStatus.tooManyRequests);
+      // Only an admitted request holds a slot, so only it may release one.
+      if (!_tryAdmit(source)) return _refuse(request, HttpStatus.serviceUnavailable, 'connection-limit');
       try {
-        final socket = await WebSocketTransformer.upgrade(
+        if (!_handshakeAdmitted(source)) return _refuse(request, HttpStatus.tooManyRequests, 'handshake-pacing');
+        // No compression: Noise frames do not compress, and a compressed
+        // capture would hide plaintext controls from analysis.
+        final transport = await RelayWebSocketTransport.accept(
           request,
-          // Noise frames do not compress; a compressed capture would hide
-          // plaintext controls from analysis.
-          compression: CompressionOptions.compressionOff,
+          firstFrameTimeout: config.firstFrameTimeout,
+          idleFrameTimeout: config.idleFrameTimeout,
+          sessionDeadline: config.sessionDeadline,
         );
-        await _serveSocket(socket, source);
-      } on Object {
-        // Upgrade failures and session errors are per-connection; the relay
-        // stays up. Log discipline: ids and counts only (FR-109).
+        if (transport == null) return _log('refused reason=bad-upgrade');
+        await _serveTransport(transport);
+      } finally {
+        _release(source);
       }
-    } finally {
-      _release(source);
+    } on Object catch (e) {
+      // Upgrade failures and session errors are per-connection; the relay
+      // stays up. Log discipline: categories and counts only (FR-109).
+      _log('connection-error type=${e.runtimeType}');
     }
   }
 
-  void _refuse(HttpRequest request, int status) {
+  void _refuse(HttpRequest request, int status, String reason) {
+    _log('refused reason=$reason');
     request.response.statusCode = status;
     request.response.close().ignore();
   }
@@ -127,34 +153,37 @@ final class RelayServer {
   }
 
   /// Relay-tuned handshake pacing: at most one upgrade attempt per source
-  /// address per [RelayConfig.minSecondsBetweenHandshakesPerSource] (advisor
-  /// finding 13 — the LAN pairing limiter's thresholds would lock out
-  /// members behind one NAT).
+  /// address per [RelayConfig.minSecondsBetweenHandshakesPerSource] (the LAN
+  /// pairing limiter's thresholds would lock out members behind one NAT).
+  /// Remembered sources are bounded by [RelayConfig.maxTrackedSources].
   bool _handshakeAdmitted(String source) {
     final now = DateTime.now();
     final last = _lastHandshakePerSource[source];
     if (last != null && now.difference(last).inSeconds < config.minSecondsBetweenHandshakesPerSource) {
       return false;
     }
+    _lastHandshakePerSource.remove(source);
     _lastHandshakePerSource[source] = now;
+    while (_lastHandshakePerSource.length > config.maxTrackedSources) {
+      _lastHandshakePerSource.remove(_lastHandshakePerSource.keys.first);
+    }
     return true;
   }
 
-  /// Silences unused import warning; dart:collection used implicitly in runtime types.
-
-  // dummy to suppress unused_import warning; collection used elsewhere implicitly
-
   // --- Per-connection session (FR-104, FR-104a) --------------------------------
 
-  Future<void> _serveSocket(WebSocket socket, String source) async {
-    final transport = RelayWebSocketTransport(
-      socket,
-      firstFrameTimeout: config.firstFrameTimeout,
-      idleFrameTimeout: config.idleFrameTimeout,
-    );
+  Future<void> _serveTransport(RelayWebSocketTransport transport) async {
+    try {
+      await _runSession(transport);
+    } finally {
+      await transport.close();
+    }
+  }
+
+  Future<void> _runSession(RelayWebSocketTransport transport) async {
     final staticKey = await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
-    SecureChannel channel;
-    Uint8List? clientHelloBytes;
+    final SecureChannel channel;
+    final Uint8List? clientHelloBytes;
     try {
       (channel, clientHelloBytes) = await SecureChannel.handshake(
         transport: transport,
@@ -163,105 +192,130 @@ final class RelayServer {
         // The relay accepts any client static on this leg; the client
         // authenticates the relay by pinning its static (FR-121), and the
         // relay authenticates the client by the token in the Hello payload
-        // below — still before any sync traffic (FR-103).
+        // below, still before any sync traffic (FR-103).
         acceptRemoteStatic: (_) => true,
       );
-    } on Object {
-      await transport.close();
+    } on Object catch (e) {
+      _log('refused reason=handshake type=${e.runtimeType}');
       return;
     }
 
-    final clientStaticHex = _hexEncode(Uint8List.fromList(channel.remoteStatic));
-    Hello clientHello;
     try {
-      final decoded = SyncCodec.decode(clientHelloBytes ?? Uint8List(0));
-      if (decoded is! Hello) throw const MalformedMessageException('expected Hello');
-      clientHello = decoded;
-    } on Object {
-      await channel.close();
-      await transport.close();
-      return;
-    }
-
-    // Token check (FR-103): the client appends the 32-byte token to its
-    // Hello payload (PR-2). `Hello` decodes its fields from the prefix; the
-    // trailing 32 bytes are the token.
-    if (clientHelloBytes == null || clientHelloBytes.length < 32) {
-      await channel.close();
-      await transport.close();
-      return;
-    }
-    final token = Uint8List.sublistView(clientHelloBytes, clientHelloBytes.length - 32);
-    if (!credentials.acceptsToken(token)) {
-      await channel.close();
-      await transport.close();
-      return;
-    }
-    final tokenHex = _hexEncode(token);
-
-    // Member-id→static pinning (drain defense): the first static that claims
-    // a member id owns it until the token rotates.
-    final pinKey = '$tokenHex|${clientHello.memberId}';
-    final pinned = _memberStaticPins[pinKey];
-    if (pinned == null) {
-      _memberStaticPins[pinKey] = clientStaticHex;
-    } else if (pinned != clientStaticHex) {
-      await channel.close();
-      await transport.close();
-      return;
-    }
-
-    final store = _storeFor(tokenHex);
-    if (store == null) {
-      await channel.close();
-      await transport.close();
-      return;
-    }
-
-    final session = RelaySession(channel: channel, store: store, memberId: clientHello.memberId);
-    try {
-      await session.run(clientHello);
-      store.recordCompletedSession();
-    } on Object {
-      // Session failures surface through the member's peer status.
+      final admitted = _admit(channel, clientHelloBytes);
+      if (admitted == null) return;
+      final (hello, store) = admitted;
+      final session = RelaySession(channel: channel, store: store, memberId: hello.memberId, config: config);
+      try {
+        await session.run(hello);
+        store.recordCompletedSession();
+        _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
+      } on Object catch (e) {
+        _log('session-error type=${e.runtimeType}');
+      } finally {
+        final evicted = store.takeEvictionCounters();
+        if (evicted.isNotEmpty) {
+          _log('evicted mailboxes=${evicted.length} envelopes=${evicted.values.fold(0, (a, b) => a + b)}');
+        }
+      }
     } finally {
       await channel.close();
-      await transport.close();
     }
   }
 
-  MailboxStore? _storeFor(String tokenHex) {
-    final existing = _stores[tokenHex];
-    if (existing != null) return existing;
-    final dir = Directory('${stateDirectory.path}/${tokenHex.substring(0, 12)}');
-    try {
-      return _stores[tokenHex] = MailboxStore(dir, config);
-    } on MailboxCapExceeded {
+  /// Token, member id, pinning and mailbox-cap checks, in that order, all
+  /// before any sync frame. Returns null (after logging a category) to refuse.
+  (Hello, MailboxStore)? _admit(SecureChannel channel, Uint8List? clientHelloBytes) {
+    // The client appends the 32-byte token to its Hello payload (PR-2);
+    // `Hello` decodes from the prefix, the trailing 32 bytes are the token.
+    if (clientHelloBytes == null || clientHelloBytes.length <= _tokenLength) {
+      _log('refused reason=hello-too-short');
       return null;
     }
+    final token = Uint8List.sublistView(clientHelloBytes, clientHelloBytes.length - _tokenLength);
+    if (!credentials.acceptsToken(token)) {
+      _log('refused reason=auth-failed');
+      return null;
+    }
+    final Hello hello;
+    try {
+      final helloPart = Uint8List.sublistView(clientHelloBytes, 0, clientHelloBytes.length - _tokenLength);
+      final decoded = SyncCodec.decode(helloPart);
+      if (decoded is! Hello) throw const MalformedMessageException('expected Hello');
+      hello = decoded;
+    } on Object {
+      _log('refused reason=bad-hello');
+      return null;
+    }
+    if (!MailboxStore.isValidMemberId(hello.memberId)) {
+      _log('refused reason=bad-member-id');
+      return null;
+    }
+    final MailboxStore store;
+    try {
+      store = _storeFor(_hexEncode(token));
+      // Pinning (drain defense) and the mailbox cap both refuse as auth-failure.
+      if (!store.checkOrPin(hello.memberId, _hexEncode(Uint8List.fromList(channel.remoteStatic)))) {
+        _log('refused reason=pin-mismatch');
+        return null;
+      }
+      store.mailboxFor(hello.memberId);
+    } on MailboxCapExceeded {
+      _log('refused reason=mailbox-cap');
+      return null;
+    }
+    return (hello, store);
   }
 
-  Future<void> _sweepLoop() async {
-    while (_server != null) {
-      await Future<void>.delayed(const Duration(hours: 6));
-      for (final store in _stores.values) {
-        store.sweep();
+  static const _tokenLength = 32;
+
+  MailboxStore _storeFor(String tokenHex) {
+    final key = _groupDirName(tokenHex);
+    return _stores[key] ??= MailboxStore(Directory('${stateDirectory.path}/$key'), config);
+  }
+
+  /// Group directory name: a hash of the token, so no part of the secret is
+  /// readable from the state directory listing.
+  static String _groupDirName(String tokenHex) => sha256.convert(utf8.encode(tokenHex)).toString().substring(0, 32);
+
+  void _openExistingGroups() {
+    for (final entry in stateDirectory.listSync().whereType<Directory>()) {
+      final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      try {
+        _stores[name] ??= MailboxStore(entry, config);
+      } on Object catch (e) {
+        _log('group-unreadable type=${e.runtimeType}');
       }
     }
   }
+
+  void _log(String line) => log?.call(line);
 }
 
 /// The store-and-forward session one client connection runs (FR-104).
 final class RelaySession {
-  RelaySession({required this.channel, required this.store, required this.memberId});
+  RelaySession({
+    required this.channel,
+    required this.store,
+    required this.memberId,
+    this.config = const RelayConfig(),
+  });
 
   final SecureChannel channel;
   final MailboxStore store;
   final String memberId;
+  final RelayConfig config;
+
+  /// Reserve under the frame limit for the batch header and ranges.
+  static const _batchByteBudget = SyncLimits.maxFrameBytes - 2 * 1024 * 1024;
 
   bool _vectorReceived = false;
   int _nextBatchId = 0;
+  int _ingestedBytes = 0;
+  int _ingestedEnvelopes = 0;
   final Map<int, List<StoredEnvelope>> _batchesAwaitingAck = {};
+
+  /// Envelopes this session pushed so far (FR-103 per-session ingest cap).
+  int get ingestedEnvelopes => _ingestedEnvelopes;
 
   Future<void> run(Hello clientHello) async {
     final relayHello = Hello(
@@ -280,15 +334,13 @@ final class RelaySession {
       final message = await channel.receive();
       switch (message) {
         case OriginRegistry():
-          // The relay keeps the origin→member routing only in memory for
-          // this session; routing below uses envelope `node`, so nothing
-          // persists from the registry.
+          // Routing uses the group's mailboxes, not the registry; nothing
+          // persists from it.
           break;
         case VectorExchange():
           if (_vectorReceived) throw const MalformedMessageException('second VectorExchange');
           _vectorReceived = true;
           await _serveMailbox();
-          break;
         case KeyHandover():
           // FR-104a: the relay leg never carries key material. Closing the
           // session is the safe response; a compliant client never sends it.
@@ -306,52 +358,102 @@ final class RelaySession {
 
   /// Streams this member's stored envelopes back as batches (FR-106) and
   /// answers the vector honestly: the relay's vector reports the exact held
-  /// ranges one below their lowest seq (advisor finding 7), so the client
-  /// resends precisely what is missing and nothing is fabricated.
+  /// ranges one below their lowest seq, so the client resends precisely what
+  /// is missing and nothing is fabricated. Each batch stays under the frame
+  /// limit (envelopes and manifests counted by size) and carries the
+  /// author-signed manifests that cover its envelopes (FR-105).
   Future<void> _serveMailbox() async {
-    final stored = store.load(memberId);
+    final entries = _decodableEntries();
     final vector = <OriginId, int>{};
-    for (final e in stored) {
-      final current = vector[e.origin];
-      vector[e.origin] = current == null ? e.fromSeq - 1 : (e.fromSeq - 1 < current ? e.fromSeq - 1 : current);
+    for (final (stored, _) in entries) {
+      final current = vector[stored.origin];
+      final below = stored.fromSeq - 1;
+      vector[stored.origin] = current == null || below < current ? below : current;
     }
     await channel.send(VectorExchange(vector: vector, refetch: const [], heldEpochs: const []));
-    for (var i = 0; i < stored.length; i += SyncLimits.maxBatchChanges) {
-      final slice = stored.skip(i).take(SyncLimits.maxBatchChanges).toList();
+
+    final manifests = store.loadManifests(memberId);
+    var next = 0;
+    while (next < entries.length) {
+      final slice = <(StoredEnvelope, ChangeEnvelope)>[];
+      final sliceManifests = <OriginManifest>{};
+      var bytes = 0;
+      while (next < entries.length && slice.length < SyncLimits.maxBatchChanges) {
+        final (stored, envelope) = entries[next];
+        final needed = [
+          for (final m in manifests)
+            if (m.origin == envelope.origin && m.coversSeq(envelope.originSeq) && !sliceManifests.contains(m)) m,
+        ];
+        final size = needed.fold<int>(stored.frame.length, (sum, m) => sum + _manifestSize(m));
+        if (slice.isNotEmpty && bytes + size > _batchByteBudget) break;
+        slice.add(entries[next]);
+        sliceManifests.addAll(needed);
+        bytes += size;
+        next++;
+      }
       final ranges = <OriginId, List<SeqRange>>{};
-      for (final e in slice) {
-        ranges.putIfAbsent(e.origin, () => []).add(SeqRange(e.fromSeq - 1, e.toSeq + 1));
+      for (final (_, envelope) in slice) {
+        ranges.putIfAbsent(envelope.origin, () => []).add(SeqRange(envelope.originSeq - 1, envelope.originSeq));
       }
       final batchId = _nextBatchId++;
       await channel.send(ChangeBatchMessage(
         batchId: batchId,
         ranges: ranges,
-        manifests: const [],
-        envelopes: [for (final e in slice) ChangeEnvelope.decode(e.frame)],
+        manifests: sliceManifests.toList(),
+        envelopes: [for (final (_, envelope) in slice) envelope],
       ));
-      _batchesAwaitingAck[batchId] = slice;
+      _batchesAwaitingAck[batchId] = [for (final (stored, _) in slice) stored];
     }
   }
 
-  /// Routes inbound envelopes to the owner's mailbox. The envelope's `node`
-  /// (author member id) is cleartext metadata (FR-120); forwarding uses it
-  /// only to decide which mailbox gets the frame — the relay still cannot
-  /// open the envelope. The receiving member's manifests travel with the
-  /// stored frame in PR-2's client-side re-batching; the relay stores what
-  /// it received.
+  /// Stored envelopes whose frame decodes and matches its file name; any
+  /// other file is deleted so one bad frame never blocks the mailbox.
+  List<(StoredEnvelope, ChangeEnvelope)> _decodableEntries() {
+    final entries = <(StoredEnvelope, ChangeEnvelope)>[];
+    for (final stored in store.load(memberId)) {
+      try {
+        final envelope = ChangeEnvelope.decode(stored.frame);
+        if (envelope.origin != stored.origin || envelope.originSeq != stored.fromSeq) {
+          throw const MalformedMessageException('frame does not match its name');
+        }
+        entries.add((stored, envelope));
+      } on Object {
+        store.delete(memberId, stored.origin, stored.fromSeq, stored.toSeq);
+      }
+    }
+    return entries;
+  }
+
+  /// Stores each inbound envelope and manifest for every other member of the
+  /// group: not for the pusher (it has its own data) and not for the
+  /// envelope's author (FR-104). The envelope's `node` is cleartext metadata
+  /// (FR-120); the relay still cannot open the envelope.
   void _storeBatch(ChangeBatchMessage batch) {
-    for (final envelope in batch.envelopes) {
-      final owner = envelope.node;
-      if (owner == memberId) continue; // Authored here; nothing to forward.
-      final frame = _encodeEnvelope(envelope);
-      store.store(owner, envelope.origin, envelope.originSeq, envelope.originSeq, frame);
+    _ingestedEnvelopes += batch.envelopes.length;
+    if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
+      throw const MalformedMessageException('per-session envelope cap exceeded');
     }
-  }
-
-  Uint8List _encodeEnvelope(ChangeEnvelope envelope) {
-    final w = ByteWriter();
-    envelope.writeTo(w);
-    return w.take();
+    final recipients = [
+      for (final id in store.memberIds())
+        if (id != memberId) id,
+    ];
+    for (final envelope in batch.envelopes) {
+      final frame = envelope.encode();
+      _ingestedBytes += frame.length;
+      if (_ingestedBytes > config.maxIngestBytesPerSession) {
+        throw const MalformedMessageException('per-session byte cap exceeded');
+      }
+      for (final recipient in recipients) {
+        if (recipient == envelope.node) continue;
+        store.store(recipient, envelope.origin, envelope.originSeq, envelope.originSeq, frame);
+      }
+    }
+    for (final recipient in recipients) {
+      for (final manifest in batch.manifests) {
+        store.storeManifest(recipient, manifest);
+      }
+      store.pruneManifests(recipient);
+    }
   }
 
   void _deleteAcked(int batchId) {
@@ -360,7 +462,12 @@ final class RelaySession {
     for (final e in slice) {
       store.delete(memberId, e.origin, e.fromSeq, e.toSeq);
     }
+    store.pruneManifests(memberId);
   }
+
+  /// Wire size of [manifest]: origin, bounds, hash count, hashes, signature.
+  static int _manifestSize(OriginManifest manifest) =>
+      16 + 8 + 8 + 4 + manifest.hashes.length * changeHashLength + signatureLength;
 }
 
 Uint8List _hexDecode(String hex) {

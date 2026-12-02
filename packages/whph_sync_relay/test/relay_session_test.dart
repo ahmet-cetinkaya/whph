@@ -16,12 +16,11 @@ void main() {
   tearDown(() async {
     await tempDir.delete(recursive: true);
   });
-  Uint8List tokenBytes() => Uint8List.fromList([
-        for (var i = 0; i < tokenHex.length; i += 2) int.parse(tokenHex.substring(i, i + 2), radix: 16)
-      ]);
+  Uint8List tokenBytes() => Uint8List.fromList(
+      [for (var i = 0; i < tokenHex.length; i += 2) int.parse(tokenHex.substring(i, i + 2), radix: 16)]);
 
-  Uint8List hexToBytes(String hex) => Uint8List.fromList(
-      [for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
+  Uint8List hexToBytes(String hex) =>
+      Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
   /// Drives one client connection against a fresh [RelaySession] the way
   /// `RelayServer._serveSocket` does, minus HTTP: handshake, token check
@@ -90,46 +89,123 @@ void main() {
         ciphertext: List.filled(64, 9),
       );
 
-  test('member A pushes, member B pulls, ack deletes (FR-104/FR-106)', () async {
+  test('member A pushes its own change, B pulls it, A never gets it back (FR-104/FR-106)', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = MailboxStore(Directory('${tempDir.path}/g'), const RelayConfig());
+    // The group's members are the mailboxes that exist; B joined earlier.
+    store.mailboxFor('B');
 
-    // A connects and sends a batch whose envelopes are authored by A,
-    // addressed to anyone but A (routing by envelope node).
-    final (channelA, sessionA, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
-    expect(sessionA, isNotNull);
+    final (channelA, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
     final origin = OriginId(Uint8List.fromList(List.filled(16, 2)));
-    final answer = await channelA.receive();
-    expect(answer, isA<HelloAck>());
+    expect(await channelA.receive(), isA<HelloAck>());
     await channelA.send(OriginRegistry(const []));
     await channelA.send(VectorExchange(vector: {}));
-    final envelope = envelopeFor(origin, 1, 'B');
+    expect(await channelA.receive(), isA<VectorExchange>());
+    // A authored the change, so its node is A itself.
     await channelA.send(ChangeBatchMessage(
       batchId: 0,
-      ranges: {origin: [SeqRange(0, 1)]},
-      envelopes: [envelope],
+      ranges: {
+        origin: [SeqRange(0, 1)]
+      },
+      manifests: [_manifest(origin, 0, 1)],
+      envelopes: [envelopeFor(origin, 1, 'A')],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    // The envelope is stored for B (node != A).
     expect(store.load('B').map((e) => e.fromSeq), [1]);
+    expect(store.load('A'), isEmpty, reason: 'the pusher never gets its own data back');
 
-    // B connects; the relay serves the mailbox and B acks it.
-    final (channelB, sessionB, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
-    final answerB = await channelB.receive();
-    expect(answerB, isA<HelloAck>());
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+    expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
     await channelB.send(VectorExchange(vector: {}));
-    final servedVector = await channelB.receive();
-    expect(servedVector, isA<VectorExchange>());
-    final batch = await channelB.receive();
-    expect(batch, isA<ChangeBatchMessage>());
+    expect(await channelB.receive(), isA<VectorExchange>());
+    final batch = await channelB.receive() as ChangeBatchMessage;
+    expect(batch.envelopes.map((e) => e.originSeq), [1]);
+    expect(batch.ranges[origin], [SeqRange(0, 1)], reason: 'exact single-seq range, nothing beyond the held seq');
+    expect(batch.manifests, hasLength(1), reason: 'the author-signed manifest travels with the envelope (FR-105)');
     await channelB.send(BatchAck(0));
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    // Acked: deleted (FR-106).
-    expect(store.load('B'), isEmpty);
-    expect(sessionB, isNotNull);
+    expect(store.load('B'), isEmpty, reason: 'acked: deleted (FR-106)');
+    expect(store.loadManifests('B'), isEmpty);
+  });
+
+  test('a change relayed for another author reaches everyone but pusher and author', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = MailboxStore(Directory('${tempDir.path}/g'), const RelayConfig());
+    for (final member in ['A', 'B', 'C']) {
+      store.mailboxFor(member);
+    }
+    final (channelA, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    final origin = OriginId(Uint8List.fromList(List.filled(16, 4)));
+    expect(await channelA.receive(), isA<HelloAck>());
+    await channelA.send(OriginRegistry(const []));
+    await channelA.send(VectorExchange(vector: {}));
+    expect(await channelA.receive(), isA<VectorExchange>());
+    await channelA.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 1)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'C')],
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(store.load('B').map((e) => e.fromSeq), [1]);
+    expect(store.load('C'), isEmpty, reason: 'the author already has it');
+    expect(store.load('A'), isEmpty, reason: 'the pusher already has it');
+  });
+
+  test('a mailbox bigger than one frame is served in batches that each fit (M2)', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = MailboxStore(Directory('${tempDir.path}/g'), const RelayConfig());
+    final origin = OriginId(Uint8List.fromList(List.filled(16, 6)));
+    for (var seq = 1; seq <= 5; seq++) {
+      final big = ChangeEnvelope(
+        tbl: 'note',
+        pk: 'row-$seq',
+        col: 'body',
+        hlc: Hlc.pack(1000, 1),
+        node: 'A',
+        origin: origin,
+        originSeq: seq,
+        epoch: EpochId(1, 'creator'),
+        nonce: List.filled(24, 1),
+        ciphertext: List.filled(SyncLimits.maxValueBytes, 9),
+      );
+      store.store('B', origin, seq, seq, big.encode());
+    }
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+    expect(await channelB.receive(), isA<HelloAck>());
+    await channelB.send(OriginRegistry(const []));
+    await channelB.send(VectorExchange(vector: {}));
+    expect(await channelB.receive(), isA<VectorExchange>());
+    var received = 0;
+    var batches = 0;
+    while (received < 5) {
+      final batch = await channelB.receive() as ChangeBatchMessage;
+      received += batch.envelopes.length;
+      batches++;
+      await channelB.send(BatchAck(batch.batchId));
+    }
+    expect(batches, greaterThan(1));
+  });
+
+  test('a truncated stored frame is skipped and deleted, not served forever (M3)', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = MailboxStore(Directory('${tempDir.path}/g'), const RelayConfig());
+    final origin = OriginId(Uint8List.fromList(List.filled(16, 8)));
+    store.store('B', origin, 1, 1, Uint8List.fromList([1, 2, 3])); // a crash-truncated frame
+    store.store('B', origin, 2, 2, envelopeFor(origin, 2, 'A').encode());
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+    expect(await channelB.receive(), isA<HelloAck>());
+    await channelB.send(OriginRegistry(const []));
+    await channelB.send(VectorExchange(vector: {}));
+    expect(await channelB.receive(), isA<VectorExchange>());
+    final batch = await channelB.receive() as ChangeBatchMessage;
+    expect(batch.envelopes.map((e) => e.originSeq), [2]);
+    expect(store.load('B').map((e) => e.fromSeq), [2], reason: 'the broken frame is gone');
   });
 
   test('KeyHandover on the relay leg is refused (FR-104a)', () async {
@@ -189,3 +265,10 @@ Future<Uint8List> _staticKey() async =>
 
 String bytesToHex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
+OriginManifest _manifest(OriginId origin, int from, int to) => OriginManifest(
+      origin: origin,
+      fromSeq: from,
+      toSeq: to,
+      hashes: [Uint8List(32)],
+      sig: Uint8List(64),
+    );

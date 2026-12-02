@@ -18,9 +18,8 @@ void main() {
     await tempDir.delete(recursive: true);
   });
 
-  Uint8List token(String hex) => Uint8List.fromList([
-        for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)
-      ]);
+  Uint8List token(String hex) =>
+      Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
   test('accepts a listed token (FR-103)', () {
     final credentials = RelayCredentials(staticKeyHex: '00' * 32, tokens: {tokenHex1});
@@ -31,12 +30,14 @@ void main() {
     final credentials = RelayCredentials(staticKeyHex: '00' * 32, tokens: {tokenHex1, tokenHex2});
     expect(credentials.acceptsToken(token(tokenHex1)), isTrue);
     expect(credentials.acceptsToken(token(tokenHex2)), isTrue);
-    expect(credentials.acceptsToken(token('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')), isFalse);
+    expect(
+        credentials.acceptsToken(token('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')), isFalse);
   });
 
   test('rejects an unknown token before any sync traffic (FR-103)', () {
     final credentials = RelayCredentials(staticKeyHex: '00' * 32, tokens: {tokenHex1});
-    expect(credentials.acceptsToken(token('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')), isFalse);
+    expect(
+        credentials.acceptsToken(token('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff')), isFalse);
   });
 
   test('rejects a wrong-length token', () {
@@ -54,13 +55,16 @@ void main() {
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
 
-    final result = Process.runSync('dart', [
-      'bin/relay.dart',
-      '--static-key-file',
-      keyFile.path,
-      '--token-file',
-      tokenFile.path,
-    ], workingDirectory: Directory.current.path);
+    final result = Process.runSync(
+        'dart',
+        [
+          'bin/relay.dart',
+          '--static-key-file',
+          keyFile.path,
+          '--token-file',
+          tokenFile.path,
+        ],
+        workingDirectory: Directory.current.path);
 
     expect(result.exitCode, 77);
     expect(result.stderr, contains('0600 permissions'));
@@ -74,23 +78,30 @@ void main() {
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
 
-    final process = await Process.start('dart', [
-      'compile',
-      'exe',
-      'bin/relay.dart',
-      '-o',
-      '${tempDir.path}/relay_bin',
-    ], workingDirectory: Directory.current.path, runInShell: true);
+    final process = await Process.start(
+        'dart',
+        [
+          'compile',
+          'exe',
+          'bin/relay.dart',
+          '-o',
+          '${tempDir.path}/relay_bin',
+        ],
+        workingDirectory: Directory.current.path,
+        runInShell: true);
     await process.exitCode;
 
-    final process2 = await Process.start('${tempDir.path}/relay_bin', [
-      '--static-key-file',
-      keyFile.path,
-      '--token-file',
-      tokenFile.path,
-      '--port',
-      '0',
-    ], runInShell: true);
+    final process2 = await Process.start(
+        '${tempDir.path}/relay_bin',
+        [
+          '--static-key-file',
+          keyFile.path,
+          '--token-file',
+          tokenFile.path,
+          '--port',
+          '0',
+        ],
+        runInShell: true);
 
     final stdoutBuf = StringBuffer();
     final stderrBuf = StringBuffer();
@@ -116,13 +127,16 @@ void main() {
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
 
-    final result = Process.runSync('dart', [
-      'bin/relay.dart',
-      '--static-key-file',
-      keyFile.path,
-      '--token-file',
-      tokenFile.path,
-    ], workingDirectory: Directory.current.path);
+    final result = Process.runSync(
+        'dart',
+        [
+          'bin/relay.dart',
+          '--static-key-file',
+          keyFile.path,
+          '--token-file',
+          tokenFile.path,
+        ],
+        workingDirectory: Directory.current.path);
 
     expect(result.exitCode, 64);
     expect(result.stderr, isNot(contains('zz')));
@@ -133,12 +147,15 @@ void main() {
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
 
-    final result = Process.runSync('dart', [
-      'bin/relay.dart',
-      '--bogus',
-      '--token-file',
-      tokenFile.path,
-    ], workingDirectory: Directory.current.path);
+    final result = Process.runSync(
+        'dart',
+        [
+          'bin/relay.dart',
+          '--bogus',
+          '--token-file',
+          tokenFile.path,
+        ],
+        workingDirectory: Directory.current.path);
 
     expect(result.exitCode, 64);
     expect(result.stderr, contains('unknown argument'));

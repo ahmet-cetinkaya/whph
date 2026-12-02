@@ -48,7 +48,8 @@ Future<void> main(List<String> args) async {
         final stat = file.statSync();
         final mode = stat.mode & 0x1FF;
         if ((mode & 0x038) != 0 || (mode & 0x007) != 0) {
-          stderr.writeln('security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})');
+          stderr.writeln(
+              'security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})');
           exitCode = 77;
           return;
         }
@@ -63,7 +64,8 @@ Future<void> main(List<String> args) async {
   }
 
   if (staticKeyHex == null || staticKeyHex.isEmpty) {
-    stderr.writeln('missing static key: specify --static-key-file or WHPH_RELAY_STATIC_KEY env var (generate one with --gen-key)');
+    stderr.writeln(
+        'missing static key: specify --static-key-file or WHPH_RELAY_STATIC_KEY env var (generate one with --gen-key)');
     exitCode = 64;
     return;
   }
@@ -117,6 +119,7 @@ Future<void> main(List<String> args) async {
   }
 
   final relay = RelayServer(
+    log: (line) => stderr.writeln('relay: $line'),
     credentials: RelayCredentials(staticKeyHex: staticKeyHex, tokens: tokens),
     stateDirectory: Directory(parsed.stateDir ?? 'relay-state'),
     port: parsed.port ?? 8787,
@@ -124,7 +127,8 @@ Future<void> main(List<String> args) async {
   await relay.start();
   stdout.writeln('whph-sync-relay listening on port ${relay.boundPort}');
   stdout.writeln('state directory: ${parsed.stateDir ?? 'relay-state'}');
-  stdout.writeln('fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}');
+  stdout.writeln(
+      'fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}');
 }
 
 final class _Args {

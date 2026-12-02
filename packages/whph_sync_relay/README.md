@@ -81,6 +81,22 @@ oldest-first eviction, 32 mailboxes per token, dormant group marked after
 
 ## Operational notes
 
+- The relay learns a group's members from the devices that have connected:
+  it stores each pushed change for every member that already has a mailbox
+  (never back to the pusher or the author). A device that connects for the
+  first time starts with an empty mailbox and receives changes pushed after
+  that point; earlier history reaches it from a direct LAN session.
+- The state directory is created owner-only (mode 0700); the relay refuses to
+  start if the mode cannot be set. Member-to-key pins live in `pins.json`
+  there, so a restart does not let another device take over a member id.
+- Each connection is closed after 15 minutes, after 128 MiB or 20 000
+  envelopes pushed, and when a message exceeds the 64 KiB Noise message size.
+  Running behind a reverse proxy is optional; if you do, keep its idle and
+  body limits at least this generous.
+- Log lines (stderr) carry reason categories and counts only: refusals
+  (`auth-failed`, `pin-mismatch`, `mailbox-cap`, ...), session outcomes and
+  eviction counts. Tokens, keys and envelope content are never logged.
+
 - After a group-key rotation, a member that only ever reaches the group
   through the relay needs one direct LAN session (or re-pairing) to receive
   the new epoch keys — key material never travels through the relay
