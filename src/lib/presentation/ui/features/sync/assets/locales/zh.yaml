@@ -228,3 +228,5 @@ sync:
     behind: "中继落后：中继上缺少 {count} 个来源的较早更改。请通过本地网络同步以补上。"
     new_keys_pending: "新密钥待接收：请通过本地网络与另一台设备连接一次。"
     load_error: "无法加载中继。"
+    add_error: "无法添加中继。"
+    remove_error: "无法移除中继。"

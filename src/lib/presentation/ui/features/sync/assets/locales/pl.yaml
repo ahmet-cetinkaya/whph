@@ -263,3 +263,5 @@ sync:
     behind: "Zaległości na przekaźniku: brakuje tam starszych zmian z {count} źródeł. Zsynchronizuj przez sieć lokalną, aby nadrobić."
     new_keys_pending: "Oczekują nowe klucze: połącz się raz przez sieć lokalną z innym urządzeniem."
     load_error: "Nie udało się wczytać przekaźnika."
+    add_error: "Nie udało się dodać przekaźnika."
+    remove_error: "Nie udało się usunąć przekaźnika."

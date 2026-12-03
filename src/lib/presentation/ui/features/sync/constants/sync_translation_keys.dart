@@ -217,4 +217,6 @@ class SyncTranslationKeys extends application.SyncTranslationKeys {
   static const String relayBehind = 'sync.relay.behind';
   static const String relayNewKeysPending = 'sync.relay.new_keys_pending';
   static const String relayLoadError = 'sync.relay.load_error';
+  static const String relayAddError = 'sync.relay.add_error';
+  static const String relayRemoveError = 'sync.relay.remove_error';
 }

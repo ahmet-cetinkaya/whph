@@ -258,3 +258,5 @@ sync:
     behind: "Zaostanek pri posredniku: tam manjkajo starejše spremembe iz {count} virov. Sinhronizirajte prek lokalnega omrežja, da ujamete korak."
     new_keys_pending: "Čakajo novi ključi: enkrat se povežite prek lokalnega omrežja z drugo napravo."
     load_error: "Posrednika ni bilo mogoče naložiti."
+    add_error: "Posrednika ni bilo mogoče dodati."
+    remove_error: "Posrednika ni bilo mogoče odstraniti."

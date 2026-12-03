@@ -254,3 +254,5 @@ sync:
     behind: "Jäljessä välityspalvelimella: {count} lähteen vanhempia muutoksia puuttuu sieltä. Synkronoi paikallisverkon kautta saadaksesi ne."
     new_keys_pending: "Uusia avaimia odottaa: yhdistä kerran paikallisverkon kautta toiseen laitteeseen."
     load_error: "Välityspalvelinta ei voitu ladata."
+    add_error: "Välityspalvelinta ei voitu lisätä."
+    remove_error: "Välityspalvelinta ei voitu poistaa."

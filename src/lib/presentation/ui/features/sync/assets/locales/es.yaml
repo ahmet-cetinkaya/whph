@@ -258,3 +258,5 @@ sync:
     behind: "Atrasado en el relé: faltan allí cambios antiguos de {count} orígenes. Sincroniza por tu red local para ponerte al día."
     new_keys_pending: "Claves nuevas pendientes: conéctate una vez por tu red local con otro dispositivo."
     load_error: "No se pudo cargar el relé."
+    add_error: "No se pudo añadir el relé."
+    remove_error: "No se pudo quitar el relé."

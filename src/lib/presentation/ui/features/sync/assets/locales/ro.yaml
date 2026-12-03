@@ -264,3 +264,5 @@ sync:
     behind: "În urmă pe releu: lipsesc acolo modificări mai vechi din {count} surse. Sincronizează prin rețeaua locală ca să recuperezi."
     new_keys_pending: "Chei noi în așteptare: conectează-te o dată prin rețeaua locală cu alt dispozitiv."
     load_error: "Releul nu a putut fi încărcat."
+    add_error: "Releul nu a putut fi adăugat."
+    remove_error: "Releul nu a putut fi eliminat."

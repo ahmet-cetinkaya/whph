@@ -133,6 +133,32 @@ void main() {
     expect(find.text('Add relay'), findsOneWidget);
   });
 
+  testWidgets('a failing add is handled, not thrown out of the button', (tester) async {
+    harness.on<SetSyncRelayCommand, void>((_) => throw StateError('disk full'));
+    await pumpCard(tester);
+    await tester.tap(find.text('Add relay'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), _invitation);
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Add relay'), findsOneWidget);
+  });
+
+  testWidgets('a failing remove is handled and the relay stays', (tester) async {
+    status = const SyncRelayStatus(address: 'relay.example:8787');
+    harness.on<RemoveSyncRelayCommand, void>((_) => throw StateError('disk full'));
+    await pumpCard(tester);
+    await tester.tap(find.text('Remove relay'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Remove relay'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('relay.example:8787'), findsOneWidget);
+  });
+
   testWidgets('a status that cannot be read shows an error, not an empty card', (tester) async {
     final failing = SyncTestHarness(extraServices: {SyncProgressTracker: tracker});
     failing.on<GetSyncRelayStatusQuery, SyncRelayStatus?>((_) => throw StateError('no identity'));

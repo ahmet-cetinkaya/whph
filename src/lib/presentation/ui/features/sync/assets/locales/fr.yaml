@@ -268,3 +268,5 @@ sync:
     behind: "En retard sur le relais : d'anciennes modifications de {count} sources y manquent. Synchronisez par votre réseau local pour rattraper."
     new_keys_pending: "Nouvelles clés en attente : connectez-vous une fois par votre réseau local avec un autre appareil."
     load_error: "Impossible de charger le relais."
+    add_error: "Impossible d'ajouter le relais."
+    remove_error: "Impossible de supprimer le relais."

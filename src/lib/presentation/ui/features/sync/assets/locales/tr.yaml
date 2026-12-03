@@ -256,3 +256,5 @@ sync:
     behind: "Rölede geride: {count} kaynağın eski değişiklikleri orada eksik. Yetişmek için yerel ağınız üzerinden eşitleyin."
     new_keys_pending: "Yeni anahtarlar bekliyor: başka bir cihazla yerel ağınız üzerinden bir kez bağlanın."
     load_error: "Röle yüklenemedi."
+    add_error: "Röle eklenemedi."
+    remove_error: "Röle kaldırılamadı."

@@ -257,3 +257,5 @@ sync:
     behind: "Auf dem Relay im Rückstand: ältere Änderungen von {count} Quellen fehlen dort. Synchronisiere über dein lokales Netzwerk, um aufzuholen."
     new_keys_pending: "Neue Schlüssel ausstehend: verbinde dich einmal über dein lokales Netzwerk mit einem anderen Gerät."
     load_error: "Das Relay konnte nicht geladen werden."
+    add_error: "Das Relay konnte nicht hinzugefügt werden."
+    remove_error: "Das Relay konnte nicht entfernt werden."

@@ -258,3 +258,5 @@ sync:
     behind: "På efterkälken på reläet: äldre ändringar från {count} källor saknas där. Synkronisera över ditt lokala nätverk för att hinna ikapp."
     new_keys_pending: "Nya nycklar väntar: anslut en gång över ditt lokala nätverk med en annan enhet."
     load_error: "Det gick inte att läsa in reläet."
+    add_error: "Det gick inte att lägga till reläet."
+    remove_error: "Det gick inte att ta bort reläet."

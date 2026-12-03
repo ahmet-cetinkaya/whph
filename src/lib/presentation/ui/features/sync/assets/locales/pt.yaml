@@ -259,3 +259,5 @@ sync:
     behind: "Atrasado no relay: faltam lá alterações antigas de {count} origens. Sincronize pela rede local para se atualizar."
     new_keys_pending: "Chaves novas pendentes: conecte-se uma vez pela rede local com outro dispositivo."
     load_error: "Não foi possível carregar o relay."
+    add_error: "Não foi possível adicionar o relay."
+    remove_error: "Não foi possível remover o relay."

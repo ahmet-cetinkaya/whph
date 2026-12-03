@@ -250,3 +250,5 @@ sync:
     behind: "Behind on the relay: older changes of {count} sources are missing there. Sync over your local network to catch up."
     new_keys_pending: "New keys pending: connect once over your local network with another device."
     load_error: "Could not load the relay."
+    add_error: "Could not add the relay."
+    remove_error: "Could not remove the relay."

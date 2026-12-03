@@ -8,6 +8,7 @@ import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/domain/shared/constants/app_theme.dart' as domain;
 import 'package:whph/main.dart' as app_main;
 import 'package:whph/presentation/ui/shared/constants/app_theme.dart';
+import 'package:whph/presentation/ui/shared/utils/error_helper.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_theme_service.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_translation_service.dart';
 import 'package:yaml/yaml.dart';
@@ -107,6 +108,7 @@ class SyncTestHarness {
       ...extraServices,
     });
     AppTheme.resetService();
+    ErrorHelper.initialize(translations);
   }
 
   /// Answers requests of type [T] with [handle].

@@ -248,3 +248,5 @@ sync:
     behind: "Bagud på relayet: ældre ændringer fra {count} kilder mangler der. Synkroniser over dit lokale netværk for at indhente det."
     new_keys_pending: "Nye nøgler venter: forbind én gang over dit lokale netværk med en anden enhed."
     load_error: "Relayet kunne ikke indlæses."
+    add_error: "Relayet kunne ikke tilføjes."
+    remove_error: "Relayet kunne ikke fjernes."

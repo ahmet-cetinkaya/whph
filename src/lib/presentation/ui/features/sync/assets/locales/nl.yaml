@@ -252,3 +252,5 @@ sync:
     behind: "Achter op de relay: oudere wijzigingen van {count} bronnen ontbreken daar. Synchroniseer via je lokale netwerk om bij te komen."
     new_keys_pending: "Nieuwe sleutels in afwachting: verbind één keer via je lokale netwerk met een ander apparaat."
     load_error: "De relay kon niet worden geladen."
+    add_error: "De relay kon niet worden toegevoegd."
+    remove_error: "De relay kon niet worden verwijderd."

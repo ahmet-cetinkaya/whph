@@ -250,3 +250,5 @@ sync:
     behind: "Pozadu na relay: chybí tam starší změny z {count} zdrojů. Synchronizujte přes místní síť, abyste to dohnali."
     new_keys_pending: "Čekají nové klíče: připojte se jednou přes místní síť k jinému zařízení."
     load_error: "Relay se nepodařilo načíst."
+    add_error: "Relay se nepodařilo přidat."
+    remove_error: "Relay se nepodařilo odebrat."

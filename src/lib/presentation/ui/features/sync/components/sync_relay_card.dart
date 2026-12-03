@@ -15,6 +15,7 @@ import 'package:whph/presentation/ui/features/sync/components/relay_invitation_d
 import 'package:whph/presentation/ui/features/sync/constants/sync_translation_keys.dart';
 import 'package:whph/presentation/ui/features/sync/utils/sync_result_texts.dart';
 import 'package:whph/presentation/ui/shared/constants/app_theme.dart';
+import 'package:whph/presentation/ui/shared/utils/async_error_handler.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_translation_service.dart';
 
 /// The relay of the group on the sync devices page: add it from an invitation, see how its last sessions went,
@@ -70,15 +71,25 @@ class _SyncRelayCardState extends State<SyncRelayCard> {
   Future<void> _add() async {
     final invitation = await RelayInvitationDialog.ask(context);
     if (invitation == null) return;
-    await _mediator.send<SetSyncRelayCommand, void>(SetSyncRelayCommand(invitation: invitation));
-    await _load();
+    if (!mounted) return;
+    await AsyncErrorHandler.execute<void>(
+      context: context,
+      errorMessage: _translationService.translate(SyncTranslationKeys.relayAddError),
+      operation: () => _mediator.send<SetSyncRelayCommand, void>(SetSyncRelayCommand(invitation: invitation)),
+      onSuccess: (_) => _load(),
+    );
   }
 
   Future<void> _remove() async {
     final confirmed = await showDialog<bool>(context: context, builder: _buildRemoveDialog);
     if (confirmed != true) return;
-    await _mediator.send<RemoveSyncRelayCommand, void>(RemoveSyncRelayCommand());
-    await _load();
+    if (!mounted) return;
+    await AsyncErrorHandler.execute<void>(
+      context: context,
+      errorMessage: _translationService.translate(SyncTranslationKeys.relayRemoveError),
+      operation: () => _mediator.send<RemoveSyncRelayCommand, void>(RemoveSyncRelayCommand()),
+      onSuccess: (_) => _load(),
+    );
   }
 
   Widget _buildRemoveDialog(BuildContext dialogContext) => AlertDialog(
