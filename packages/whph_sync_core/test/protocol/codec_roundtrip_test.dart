@@ -4,6 +4,8 @@ library;
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+// ignore_for_file: implementation_imports
+import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 import '../model/model_fixtures.dart';
@@ -78,6 +80,9 @@ Map<SyncMessageType, SyncMessage> sampleMessages() {
       ],
     ),
     SyncMessageType.batchAck: BatchAck(12),
+    SyncMessageType.relayGap: RelayGap({
+      originB: [SeqRange(0, 4), SeqRange(9, 12)],
+    }),
   };
 }
 
@@ -147,5 +152,34 @@ void main() {
     final bytes = envelope.encode();
     expect(ChangeEnvelope.decode(bytes).encode(), orderedEquals(bytes));
     expect(ChangeEnvelope.decode(Uint8List.fromList(bytes)).toString(), isNot(contains('1790000000123')));
+  });
+
+  group('relay gap', () {
+    test('carries the lost ranges per origin and parses them back', () {
+      final decoded = SyncCodec.decode(SyncCodec.encode(RelayGap({
+        originB: [SeqRange(9, 12), SeqRange(0, 4)],
+      }))) as RelayGap;
+      expect(decoded.lost[originB], [SeqRange(0, 4), SeqRange(9, 12)]);
+      expect(decoded.rangeCount, 2);
+    });
+
+    test('overlapping or empty ranges are malformed', () {
+      expect(() => RelayGap({originB: [SeqRange(0, 5), SeqRange(4, 9)]}), throwsA(isA<MalformedMessageException>()));
+      final w = ByteWriter()
+        ..u8(syncWireFormatVersion)
+        ..u8(SyncMessageType.relayGap.tag)
+        ..u32(1)
+        ..fixed(originB.bytes)
+        ..i64(5)
+        ..i64(5);
+      expect(() => SyncCodec.decode(w.take()), throwsA(isA<MalformedMessageException>()));
+    });
+
+    test('a truncated body is rejected', () {
+      final frame = SyncCodec.encode(RelayGap({
+        originB: [SeqRange(0, 4)],
+      }));
+      expect(() => SyncCodec.decode(frame.sublist(0, frame.length - 3)), throwsA(isA<SyncDecodeException>()));
+    });
   });
 }

@@ -2,6 +2,8 @@
 /// per-session counters (D15, FR-016).
 library;
 
+import '../model/ids.dart';
+import '../protocol/messages.dart';
 import '../protocol/version.dart';
 
 /// Why a session that exchanged its data is not fully successful.
@@ -87,6 +89,12 @@ final class SessionStats {
   /// Written-watermark flushes that failed with a ledger write error and were
   /// swallowed (card A-1): the mark stays dirty and the next flush retries.
   int watermarkFlushFailed = 0;
+
+  /// Ranges `(from, to]` per origin that the relay reported as lost to this
+  /// member (`RelayGap`). Empty when the peer is not a relay or reported none.
+  /// The member can only fill them through a direct session; the app decides
+  /// how to show that.
+  Map<OriginId, List<SeqRange>> relayLost = const {};
 
   /// `origin#seq` of every envelope sent in this session (FR-014 checks).
   final List<String> sentVersions = [];

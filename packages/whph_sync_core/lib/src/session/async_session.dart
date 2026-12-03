@@ -300,6 +300,9 @@ final class AsyncSyncSession {
       case VectorExchange vx:
         if (!_registryReceived || _peerVx != null) throw const MalformedMessageException('unexpected VectorExchange');
         await _onVectorExchange(channel, vx);
+      case RelayGap(:final lost):
+        if (_peerVx == null || stats.relayLost.isNotEmpty) throw const MalformedMessageException('unexpected RelayGap');
+        stats.relayLost = lost;
       case KeyHandover(:final grants):
         if (_peerVx == null || _handoverReceived) throw const MalformedMessageException('unexpected KeyHandover');
         await _acceptHandover(grants);
@@ -424,6 +427,8 @@ final class AsyncSyncSession {
         heldEpochs: m.keyring.epochs,
       ),
     );
+    final relayGap = hooks.relayGapAfterVector;
+    if (relayGap != null) await _send(channel, relayGap);
     final vx = await _guard(_peerVxReady.future);
 
     // Key handover (D7, receiver-driven): the keys the peer did not list,
@@ -853,7 +858,7 @@ final class AsyncSyncSession {
       return;
     }
     // After a ledger write failure nothing more is committed and the cursor
-    // stays put, so the peer sends the rest again next session (U11/Efe-R1).
+    // stays put, so the peer sends the rest again next session.
     if (_storageError) {
       await _send(channel, BatchAck(batch.batchId));
       return;
@@ -1027,7 +1032,7 @@ final class AsyncSyncSession {
   }
 
   /// Persists the revocation records among [changes] to the sync ledger
-  /// before they are committed (U11/Efe-1). Returns `false` on a ledger
+  /// before they are committed. Returns `false` on a ledger
   /// write failure: the caller commits none of them, and the session stops
   /// sending and ends partial with storage error (D7).
   Future<bool> _retainRevocations(List<Change> changes) async {

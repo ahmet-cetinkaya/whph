@@ -1,0 +1,215 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:whph_sync_core/whph_sync_core.dart';
+import 'package:whph_sync_relay/whph_sync_relay.dart';
+
+/// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
+///
+/// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
+/// `--gen-key` prints a fresh static key (run once, keep it; the invitation
+/// fingerprint pins it, FR-121) and exits.
+Future<void> main(List<String> args) async {
+  final parsed = _parseArgs(args);
+  if (exitCode != 0) return;
+
+  if (parsed.printKey) {
+    final pair = await X25519KeyPair.generate();
+    final privateKeyHex = bytesToHex(pair.exportPrivateKey());
+    stdout.writeln('static-key: $privateKeyHex');
+    stdout.writeln('fingerprint: ${bytesToHex(x25519Fingerprint(pair.publicKey))}');
+    return;
+  }
+
+  String? staticKeyHex = parsed.staticKeyHex;
+  final staticKeyFile = parsed.staticKeyFile;
+  String sourceDesc = '';
+
+  if (staticKeyHex != null) {
+    sourceDesc = '--static-key (test-only)';
+  } else {
+    final envKey = Platform.environment['WHPH_RELAY_STATIC_KEY'];
+    if (envKey != null && envKey.isNotEmpty) {
+      staticKeyHex = envKey.trim();
+      sourceDesc = 'WHPH_RELAY_STATIC_KEY environment variable';
+    }
+  }
+
+  if (staticKeyHex == null && staticKeyFile != null) {
+    final file = File(staticKeyFile);
+    if (!file.existsSync()) {
+      stderr.writeln('security error: static key file not found: $staticKeyFile');
+      exitCode = 64;
+      return;
+    }
+    // Check 0600 permissions on POSIX - FAIL CLOSED
+    if (!Platform.isWindows) {
+      try {
+        final stat = file.statSync();
+        final mode = stat.mode & 0x1FF;
+        if ((mode & 0x038) != 0 || (mode & 0x007) != 0) {
+          stderr.writeln(
+              'security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})');
+          exitCode = 77;
+          return;
+        }
+      } on Object catch (e) {
+        stderr.writeln('security error: failed to inspect static key file permissions: $e');
+        exitCode = 77;
+        return;
+      }
+    }
+    try {
+      staticKeyHex = file.readAsStringSync().trim();
+    } on FileSystemException catch (e) {
+      stderr.writeln('security error: cannot read static key file $staticKeyFile: ${e.osError?.message ?? e.message}');
+      exitCode = 77;
+      return;
+    }
+    sourceDesc = 'static key file $staticKeyFile';
+  }
+
+  if (staticKeyHex == null || staticKeyHex.isEmpty) {
+    stderr.writeln(
+        'missing static key: specify --static-key-file or WHPH_RELAY_STATIC_KEY env var (generate one with --gen-key)');
+    exitCode = 64;
+    return;
+  }
+
+  // Validate static key material before listening (suppress exception text to avoid leaking key chars)
+  try {
+    final keyBytes = hexToBytes(staticKeyHex);
+    if (keyBytes.length != 32) {
+      stderr.writeln('security error: static key from $sourceDesc must be 32 bytes (64 hex chars)');
+      exitCode = 64;
+      return;
+    }
+    await X25519KeyPair.fromPrivateKey(keyBytes);
+  } on Object {
+    stderr.writeln('security error: invalid static key format or length from $sourceDesc');
+    exitCode = 64;
+    return;
+  }
+
+  final tokenFile = parsed.tokenFile;
+  if (tokenFile == null) {
+    stderr.writeln('missing --token-file');
+    exitCode = 64;
+    return;
+  }
+  final tokenFileObj = File(tokenFile);
+  if (!tokenFileObj.existsSync()) {
+    stderr.writeln('token file not found: $tokenFile');
+    exitCode = 64;
+    return;
+  }
+
+  final tokens = <String>{};
+  final List<String> lines;
+  try {
+    lines = tokenFileObj.readAsLinesSync();
+  } on FileSystemException catch (e) {
+    stderr.writeln('security error: cannot read token file $tokenFile: ${e.osError?.message ?? e.message}');
+    exitCode = 77;
+    return;
+  }
+  for (var lineNum = 1; lineNum <= lines.length; lineNum++) {
+    final line = lines[lineNum - 1].trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    final normalized = line.toLowerCase();
+    if (normalized.length != 64 || !RegExp(r'^[0-9a-f]{64}$').hasMatch(normalized)) {
+      stderr.writeln('token file error: line $lineNum must be exactly 64 lower-case hex characters');
+      exitCode = 64;
+      return;
+    }
+    tokens.add(normalized);
+  }
+
+  if (tokens.isEmpty) {
+    stderr.writeln('token file has no valid tokens');
+    exitCode = 64;
+    return;
+  }
+
+  final relay = RelayServer(
+    log: (line) => stderr.writeln('relay: $line'),
+    credentials: RelayCredentials(staticKeyHex: staticKeyHex, tokens: tokens),
+    stateDirectory: Directory(parsed.stateDir ?? 'relay-state'),
+    port: parsed.port ?? 8787,
+  );
+  await relay.start();
+  stdout.writeln('whph-sync-relay listening on port ${relay.boundPort}');
+  stdout.writeln('state directory: ${parsed.stateDir ?? 'relay-state'}');
+  stdout.writeln(
+      'fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}');
+}
+
+final class _Args {
+  int? port;
+  String? stateDir;
+  String? tokenFile;
+  String? staticKeyHex;
+  String? staticKeyFile;
+  bool printKey = false;
+}
+
+_Args _parseArgs(List<String> args) {
+  final out = _Args();
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    switch (arg) {
+      case '--port':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --port');
+          exitCode = 64;
+          return out;
+        }
+        out.port = int.tryParse(args[++i]);
+      case '--state-dir':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --state-dir');
+          exitCode = 64;
+          return out;
+        }
+        out.stateDir = args[++i];
+      case '--token-file':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --token-file');
+          exitCode = 64;
+          return out;
+        }
+        out.tokenFile = args[++i];
+      case '--static-key':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --static-key');
+          exitCode = 64;
+          return out;
+        }
+        out.staticKeyHex = args[++i];
+      case '--static-key-file':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --static-key-file');
+          exitCode = 64;
+          return out;
+        }
+        out.staticKeyFile = args[++i];
+      case '--gen-key':
+        out.printKey = true;
+      default:
+        stderr.writeln('unknown argument $arg');
+        exitCode = 64;
+        return out;
+    }
+  }
+  return out;
+}
+
+String bytesToHex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+Uint8List hexToBytes(String hex) {
+  final out = BytesBuilder();
+  for (var i = 0; i < hex.length; i += 2) {
+    out.addByte(int.parse(hex.substring(i, i + 2), radix: 16));
+  }
+  return out.takeBytes();
+}

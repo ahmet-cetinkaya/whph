@@ -19,12 +19,12 @@
 /// [Membership.isExcluded], so a DB restored to before a revocation still
 /// refuses the revoked member.
 ///
-/// The signed revocation records kept in the sync ledger (U11/Efe-1) are
+/// The signed revocation records kept in the sync ledger are
 /// merged on every [Membership.rebuild] exactly like the DB's revocation
 /// cells (signatures verified, same revoked-author filter), so a data-folder
 /// restore that rolls back the DB and the key file still knows every
 /// revocation this device committed. The revoker key the ledger keeps next to
-/// a record only verifies that record (U11/Efe-R1): the ledger is not
+/// a record only verifies that record: the ledger is not
 /// integrity-protected, so it never adds a member, an anchor or a key that
 /// admits a session, receives keys or verifies manifests.
 ///
@@ -73,7 +73,7 @@ List<LedgerRevocation> _noRetainedRevocations() => const [];
 typedef _RetainedRevocation = ({_Carrier carrier, RevocationRecord record, Uint8List? revokerPub});
 
 /// The member directory plus one revoker key, used only to verify that
-/// revoker's own retained record (U11/Efe-R1).
+/// revoker's own retained record.
 final class _DirectoryWithRevoker implements MemberDirectory {
   _DirectoryWithRevoker(this._members, Uint8List revokerPub) : _revokerHex = _hex(revokerPub);
 
@@ -134,7 +134,7 @@ final class KeyFileSnapshot {
 
 /// Membership and security state of one device.
 final class Membership {
-  /// [retainedRevocations] reads the ledger's revocation records (U11/Efe-1).
+  /// [retainedRevocations] reads the ledger's revocation records.
   Membership(this._identity, {List<LedgerRevocation> Function() retainedRevocations = _noRetainedRevocations})
       : _retainedRevocations = retainedRevocations;
 
@@ -293,7 +293,7 @@ final class Membership {
   /// The [revocations] verified against the real member directory alone, with
   /// no ledger-only record. Only these may turn into an own signed revocation
   /// (self-extension, or the re-issue of an own record stranded on a sealed
-  /// origin, card B.2) or an epoch rotation (U11/Efe-R2).
+  /// origin, card B.2) or an epoch rotation.
   RevocationSet? get directoryRevocations => _directoryRevocations;
 
   /// Verifier over the current registry, revocations and member directory
@@ -309,7 +309,7 @@ final class Membership {
   bool isExcluded(List<int> ed25519Pub) => _isExcludedFrom(_revokedEd, ed25519Pub);
 
   /// [isExcluded] without ledger-only revocations: the rule that may trigger a
-  /// rotation, since a forged ledger pair must not cut a member out (U11/Efe-R2).
+  /// rotation, since a forged ledger pair must not cut a member out.
   bool _isDirectoryExcluded(List<int> ed25519Pub) => _isExcludedFrom(_directoryRevokedEd, ed25519Pub);
 
   bool _isExcludedFrom(Set<String> revokedEd, List<int> ed25519Pub) {
@@ -339,7 +339,7 @@ final class Membership {
   }
 
   /// Member ids of anchors flagged revoked for which no revocation record is
-  /// known, so their changes would be verified with no cutoff (U11/Efe-2).
+  /// known, so their changes would be verified with no cutoff.
   /// Pairing hands the joiner the records and the ledger keeps them across a
   /// restore, so this stays empty unless the ledger itself was lost.
   Set<String> get flaggedAnchorsWithoutRecord => {
@@ -348,8 +348,7 @@ final class Membership {
       };
 
   /// Whether [ed25519Pub] belongs to one of the [flaggedAnchorsWithoutRecord]:
-  /// its changes have no known cutoff and stay held until the record arrives
-  /// (U11/Efe-R1).
+  /// its changes have no known cutoff and stay held until the record arrives.
   bool isFlaggedWithoutRecord(List<int> ed25519Pub) {
     final hex = _hex(ed25519Pub);
     return _anchors.values.any((a) => _hex(a.ed25519Pub) == hex && _isFlaggedWithoutRecord(a));
@@ -496,8 +495,7 @@ final class Membership {
     ];
     _live.current = directory;
     _verifier = ManifestVerifier(groupId: g, registry: registry, revocations: revocations, members: _live);
-    // A ledger-only record must not remove this device and destroy its keys
-    // (U11/Efe-R3); a genuine restore still removes it.
+    // A ledger-only record must not remove this device and destroy its keys; a genuine restore still removes it.
     if (!_removed && _directoryRevokedEd.contains(_hex(_identity.ed25519Pub))) {
       _removed = true;
       _keyring.destroy();
@@ -557,7 +555,7 @@ final class Membership {
       !excluded.contains(_carrierId(carrier)) &&
       registry.ownerOf(OriginId.fromHex(carrier.origin)) is OriginRegisteredTo;
 
-  /// The ledger's revocation records with their revokers' keys (U11/Efe-1).
+  /// The ledger's revocation records with their revokers' keys.
   /// Undecodable records are skipped like undecodable DB cells; an
   /// undecodable revoker entry leaves the record to the member directory.
   List<_RetainedRevocation> _decodeRetainedRevocations() => [
@@ -572,7 +570,7 @@ final class Membership {
 
   /// Merges the [retained] records not [excluded] whose revoker is in
   /// [directory] into [revocations] (restore case). Returns the others, which
-  /// only [_mergeLedgerOnlyRevocations] may accept (U11/Efe-R2).
+  /// only [_mergeLedgerOnlyRevocations] may accept.
   static Future<List<_RetainedRevocation>> _mergeRetainedRevocations(
     RevocationSet revocations,
     List<_RetainedRevocation> retained,
@@ -593,7 +591,7 @@ final class Membership {
   }
 
   /// Merges [ledgerOnly] records into [revocations], each verified against
-  /// [directory] plus its own revoker key only (U11/Efe-R1), so a forged
+  /// [directory] plus its own revoker key only, so a forged
   /// ledger pair cannot certify anything else. They set local cutoffs only.
   static Future<void> _mergeLedgerOnlyRevocations(
     RevocationSet revocations,
@@ -630,7 +628,7 @@ final class Membership {
   /// a DB restored from before a member joined still accepts it and a revoked
   /// signer stays verifiable (D13, D14); an anchor whose key the DB shows
   /// revoked is flagged once, for good (G2b). A ledger-only revocation never
-  /// flags (U11/Efe-R2): the flag is permanent and drives rotation.
+  /// flags: the flag is permanent and drives rotation.
   void _growAnchors(Map<String, MemberEntry> members) {
     _anchors.addAll(members);
     for (final a in _anchors.values) {

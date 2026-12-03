@@ -14,10 +14,10 @@ tags:
     skip: "non-gating diagnostic; run with -P sim-diagnostic"
     timeout: 30m
 
-  # Expected to fail until F5 is fixed (relay omits a superseded change; plan T12, U11/F5).
+  # Expected to fail until F5 is fixed (the relay omits a superseded change).
   # Skipped in the default run; run with `fvm dart test -P f5-pending test/session/`.
   f5-pending:
-    skip: "F5 open: expected to fail until the F5 fix lands (own task after U11 review)"
+    skip: "F5 open: expected to fail until the F5 fix lands"
 
 presets:
   f5-pending:

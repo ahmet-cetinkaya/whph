@@ -1,4 +1,4 @@
-/// ACF-45 / Efe stale-restore rulings, pinned by seed 100006: the two stale
+/// Stale-restore rules, pinned by seed 100006: the two stale
 /// clusters are excluded with evidence, stranded revocations are counted per
 /// identity, and the run is deterministic. Slow (sim-soak tag).
 @Tags(['sim-soak'])
@@ -28,7 +28,7 @@ void main() {
     final stranded = first.stats.counters['endgame.revocationStrandedInStaleCluster'] ?? 0;
     expect(excluded, greaterThan(0), reason: 'the stale clusters must be excluded');
     expect(stranded, greaterThan(0), reason: 'the stranded-revoked identities must be counted');
-    // Efe guard (4): determinism extended to the 100336 ruling's counters.
+    // Guard 4: determinism extended to the 100336 ruling's counters.
     final relaxedWinners = first.stats.counters['endgame.staleClusterWinnerRelaxed'] ?? 0;
     final strandedMembers = first.stats.counters['endgame.memberRowStrandedInStaleCluster'] ?? 0;
     expect(relaxedWinners, greaterThan(0), reason: '100006 must exercise the carrier-reachability rule');
@@ -52,7 +52,7 @@ void main() {
     final result = await runSimulation(seed: 100003, config: soakSuite.config, engine: engineUnderTest);
     expect(result.violations, isEmpty, reason: result.report(tag: soakSuite.tag));
     expect(result.stats.counters['endgame.staleExcluded'] ?? 0, 0);
-    // Efe guard (3): no-relaxation control — with no exclusion, both 100336
+    // Guard 3: no-relaxation control — with no exclusion, both 100336
     // ruling counters must stay zero.
     expect(result.stats.counters['endgame.staleClusterWinnerRelaxed'] ?? 0, 0);
     expect(result.stats.counters['endgame.memberRowStrandedInStaleCluster'] ?? 0, 0);
@@ -66,7 +66,7 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 10)));
 }
 
-/// Engineered tests for the two sneak-through guards (Efe tests 2 and 7).
+/// Engineered tests for the two sneak-through guards (tests 2 and 7).
 /// They drive the pure decision core `decideStaleExclusion` directly: a
 /// never-stale acceptor must block its cluster's exclusion, and the
 /// stranded-revoked relaxation is keyed to excluded clusters only.
