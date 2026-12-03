@@ -5,7 +5,7 @@ import 'dart:typed_data';
 /// Thresholds are the relay's own, not the LAN pairing limiter's: several
 /// group members may legitimately sit behind one NAT address and reconnect
 /// on the scheduler cadence, so the pairing-tuned 1/second would lock them
-/// out (advisor finding 13).
+/// out.
 final class RelayConfig {
   const RelayConfig({
     this.maxConcurrentConnections = 16,
