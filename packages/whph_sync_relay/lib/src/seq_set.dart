@@ -43,6 +43,20 @@ final class SeqSet {
     return _bounds[1];
   }
 
+  /// First seq in the set that is greater than [after], or null.
+  int? firstAbove(int after) {
+    for (var i = 0; i < _bounds.length; i += 2) {
+      if (_bounds[i + 1] > after) return _bounds[i] > after ? _bounds[i] : after + 1;
+    }
+    return null;
+  }
+
+  /// The ranges of the set above [after], as inclusive `[lo, hi]` pairs.
+  List<(int, int)> rangesAbove(int after) => [
+        for (var i = 0; i < _bounds.length; i += 2)
+          if (_bounds[i + 1] > after) (_bounds[i] > after ? _bounds[i] : after + 1, _bounds[i + 1]),
+      ];
+
   /// Highest seq in the set, or 0.
   int get highest => _bounds.isEmpty ? 0 : _bounds.last;
 

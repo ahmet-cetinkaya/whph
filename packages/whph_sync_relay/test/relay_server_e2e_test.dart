@@ -303,7 +303,25 @@ void main() {
     expect(vector[origin], 4, reason: 'compacted and restarted: the relay still knows the origin');
   });
 
-  test('a member below the log floor is advertised to the author, and a re-push restores its data', () async {
+  /// A relay-mode author: pushes everything above the relay vector up to
+  /// [head] (every seq present), the way the PR-2 client will.
+  Future<(Map<OriginId, int>, int)> authorSession(String member, OriginId origin, int head) async {
+    final channel = await connect(member);
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    final relayVector = (await channel.receive() as VectorExchange).vector;
+    await drain(channel);
+    final from = relayVector[origin] ?? 0;
+    final pushed = head - from;
+    if (pushed > 0) {
+      await push(channel, origin, [for (var s = from + 1; s <= head; s++) s], node: member);
+    }
+    await channel.close();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    return (relayVector, pushed);
+  }
+
+  test('the relay tells a lagging member which ranges it lost and never skips them', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
     await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
@@ -312,40 +330,88 @@ void main() {
     await sendRegistryAndVector(channelA);
     await push(channelA, origin, [1, 2, 3, 4, 5, 6], node: 'A');
     await channelA.close();
-    expect(GroupLog(groupDir(), relay.config).hasLost(origin, 1, 4), isTrue, reason: 'the cap raised the floor');
 
-    final (_, firstPull) = await sync('slow');
-    expect(firstPull.map((e) => e.originSeq), [5, 6]);
-    final (vector, _) = await sync('A');
-    expect(vector[origin], 0, reason: 'slow still lacks 1-4, so A is told to re-push from 0');
+    final channel = await connect('slow');
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    expect(await channel.receive(), isA<VectorExchange>());
+    final gap = await channel.receive() as RelayGap;
+    expect(gap.lost[origin], [SeqRange(0, 4)]);
+    final received = await drain(channel);
+    expect(received.map((e) => e.originSeq), [5, 6]);
+    await channel.close();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
 
-    await relay.stop();
-    await startRelay();
-    final reconnect = await connect('A');
-    await sendRegistryAndVector(reconnect);
-    await push(reconnect, origin, [1, 2, 3, 4, 5, 6], node: 'A');
-    await reconnect.close();
-    final (_, secondPull) = await sync('slow');
-    expect(secondPull.map((e) => e.originSeq).toSet(), containsAll([1, 2, 3, 4]));
-    final (healed, _) = await sync('A');
-    expect(healed[origin], 6);
+    final log = GroupLog(groupDir(), relay.config);
+    expect(log.cursorOf('slow', origin), 0, reason: 'the cursor must not jump over 1-4');
   });
 
-  test('a group at its byte cap with a slow member keeps the gap visible instead of skipping it', () async {
-    final size = envelope(originOf(10), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 3, minSecondsBetweenHandshakesPerSource: 0));
-    final origin = originOf(10);
+  test('a member that closes the gap by LAN stops seeing it', () async {
+    final size = envelope(originOf(9), 1, 'A').encode().length;
+    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
     await sendRegistryAndVector(channelA);
-    await push(channelA, origin, [1, 2, 3, 4, 5, 6, 7, 8], node: 'A');
+    await push(channelA, origin, [1, 2, 3, 4, 5, 6], node: 'A');
     await channelA.close();
 
-    final (_, pulled) = await sync('slow');
-    expect(pulled.map((e) => e.originSeq), [6, 7, 8]);
-    final log = GroupLog(groupDir(), relay.config);
-    expect(log.gapOrigins('slow'), [origin], reason: 'cursor must not have jumped to 8');
-    expect(log.cursorOf('slow', origin), 0);
+    final channel = await connect('slow');
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {origin: 6}));
+    expect(await channel.receive(), isA<VectorExchange>());
+    expect(await drain(channel), isEmpty);
+    await channel.close();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(GroupLog(groupDir(), relay.config).gapFor('slow'), isEmpty);
+  });
+
+  test('three sessions at a full cap with a lagging member: no repeated re-push, no ingest cap hit', () async {
+    final size = envelope(originOf(10), 1, 'A').encode().length;
+    await startRelay(
+        config: RelayConfig(
+      logBytesLimit: size * 3,
+      maxIngestEnvelopesPerSession: 8,
+      minSecondsBetweenHandshakesPerSource: 0,
+    ));
+    final origin = originOf(10);
+    await sync('slow');
+    var head = 8;
+    final (_, firstPushed) = await authorSession('A', origin, head);
+    expect(firstPushed, 8);
+
+    final pushedPerSession = <int>[];
+    final vectors = <int>[];
+    for (var session = 0; session < 3; session++) {
+      final (_, pulled) = await sync('slow');
+      expect(pulled.map((e) => e.originSeq).toSet().length, pulled.length, reason: 'no seq twice');
+      head++;
+      final (vector, pushed) = await authorSession('A', origin, head);
+      vectors.add(vector[origin]!);
+      pushedPerSession.add(pushed);
+    }
+    expect(pushedPerSession, everyElement(lessThanOrEqualTo(1)), reason: 'only the one new envelope is pushed');
+    expect(vectors.toSet().length, lessThanOrEqualTo(3));
+    expect(vectors, everyElement(greaterThan(5)), reason: 'never lowered to the lagging cursor 0');
+    expect(logLines.where((l) => l.contains('session-error')), isEmpty);
+  });
+
+  test('a lost range that has room again is re-pushed by the author and delivered to the lagging member', () async {
+    final size = envelope(originOf(11), 1, 'A').encode().length;
+    await startRelay(config: RelayConfig(logBytesLimit: size * 3, minSecondsBetweenHandshakesPerSource: 0));
+    final origin = originOf(11);
+    await sync('slow');
+    await authorSession('A', origin, 4); // seq 1 is evicted for slow
+    await sync('slow'); // pulls 2-4, still lacks 1
+    await authorSession('A', origin, 4); // A consumes its own items, so nothing pins the log
+    final log = GroupLog(groupDir(), relay.config)..compact();
+    expect(log.hasLost(origin, 1, 1), isTrue);
+
+    final (vector, pushed) = await authorSession('A', origin, 4);
+    expect(vector[origin], 0, reason: 'there is room now, so the author is asked for seq 1 again');
+    expect(pushed, 4);
+    final (_, refill) = await sync('slow');
+    expect(refill.map((e) => e.originSeq), contains(1));
   });
 
   test('dropping 40 clients mid-session leaves no sockets open', () async {
@@ -384,6 +450,31 @@ void main() {
       List.generate(received.length - 3, (i) => received.sublist(i, i + 4).toString()),
       contains(closeFrame.toString()),
     );
+  });
+
+  test('a range that starts above the relay top does not pre-claim the seqs below it', () async {
+    await startRelay();
+    final origin = originOf(12);
+    await sync('B');
+    final attacker = await connect('A');
+    await sendRegistryAndVector(attacker);
+    await attacker.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(500, 600)]
+      },
+      envelopes: [envelope(origin, 600, 'A')],
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await attacker.close();
+
+    final real = await connect('C');
+    await sendRegistryAndVector(real);
+    await push(real, origin, [550], node: 'C');
+    await real.close();
+    final log = GroupLog(groupDir(), relay.config);
+    expect(log.heldSeqs(origin), containsAll([550, 600]), reason: 'the real seq 550 is accepted');
+    expect(log.topOf(origin), 550, reason: 'only the real range counts; 600 stays above the hole');
   });
 
   test('a completed session writes meta.json and refreshes the member last-seen every time', () async {

@@ -154,27 +154,52 @@ void main() {
   });
 
   group('lagging members (no silent loss)', () {
-    test('a cap eviction below a member cursor lowers the advertised vector to it', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+    RelayConfig tight() => const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1);
+
+    test('under cap pressure the relay asks for no re-push of lost data', () {
+      final log = openLog(tight());
       log.checkOrPin('slow', 'ss');
       pushRun(log, origin(1), 6, size: 100);
 
-      expect(log.topOf(origin(1)), 6);
-      expect(log.relayVector()[origin(1)], 0, reason: 'slow lacks the evicted seqs, so authors must re-push from 0');
+      expect(log.hasLost(origin(1), 1, 4), isTrue);
+      expect(log.gapOrigins('slow'), [origin(1)]);
+      expect(log.relayVector()[origin(1)], 6, reason: 'a re-push would be refused, so none is requested');
     });
 
     test('a re-push of lost data is refused while the cap is full and the gap stays visible', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final log = openLog(tight());
       log.checkOrPin('slow', 'ss');
       pushRun(log, origin(1), 6, size: 100);
 
       expect(log.store(origin(1), 1, frame(100)), isFalse);
       expect(log.hasLost(origin(1), 1, 1), isTrue);
       expect(log.readEnvelope(origin(1), 5), isNotNull, reason: 'the re-push must not evict what is held');
-      expect(log.gapOrigins('slow'), [origin(1)]);
     });
 
-    test('a returning dormant member is advertised and an author re-push restores its data', () {
+    test('three sessions at a full cap: nothing is re-served, compaction proceeds, the vector is stable', () {
+      final log = openLog(tight());
+      log.checkOrPin('slow', 'ss');
+      log.checkOrPin('author', 'aa');
+      pushRun(log, origin(1), 4, size: 100);
+      final vectors = <int>[];
+      final served = <int>[];
+      for (var session = 0; session < 3; session++) {
+        vectors.add(log.relayVector()[origin(1)]!);
+        final items = pending(log, 'slow', origin(1));
+        served.addAll(items);
+        log.acknowledge('slow', origin(1), items);
+        log.acknowledge('author', origin(1), pending(log, 'author', origin(1)));
+        log.compact();
+        final next = 5 + session;
+        log.store(origin(1), next, frame(100));
+        log.declareCoverage(origin(1), next - 1, next);
+      }
+      expect(vectors.first, 4, reason: 'under pressure the vector is the top, not the lagging cursor');
+      expect(served.toSet().length, served.length, reason: 'no seq is served twice');
+      expect(log.heldSeqs(origin(1)).length, lessThan(5), reason: 'the gap member does not pin compaction');
+    });
+
+    test('a refill is delivered again to the member that lacked it', () {
       final log = openLog();
       log.checkOrPin('a', 'aa');
       log.checkOrPin('gone', 'gg');
@@ -183,19 +208,109 @@ void main() {
       log.recordCompletedSession('a');
       log.acknowledge('a', origin(1), [1, 2]);
       log.compact();
-      expect(log.pendingFor('gone').toList(), isEmpty);
-
       log.checkOrPin('gone', 'gg'); // gone returns
-      expect(log.relayVector()[origin(1)], 0, reason: 'authors must re-push from gone cursor');
+      expect(log.relayVector()[origin(1)], 0, reason: 'room is free, so authors are asked to re-push');
 
       expect(log.store(origin(1), 1, frame(10)), isTrue);
       expect(log.store(origin(1), 2, frame(10)), isTrue);
       expect(pending(log, 'gone', origin(1)), [1, 2]);
-      expect(log.relayVector()[origin(1)], 2);
+    });
+
+    test('an ack from a session older than a refill cannot move delivery past it', () {
+      final log = openLog(tight());
+      log.checkOrPin('slow', 'ss');
+      log.checkOrPin('author', 'aa');
+      pushRun(log, origin(1), 6, size: 100);
+      final generation = log.generationOf('slow');
+      log.acknowledge('slow', origin(1), [5, 6], generation: generation);
+      log.acknowledge('author', origin(1), [5, 6]);
+      log.compact(); // room is free again
+
+      expect(log.store(origin(1), 1, frame(100)), isTrue, reason: 'refill while the session of slow still runs');
+      expect(log.deliveredOf('slow', origin(1)), 0);
+      log.acknowledge('slow', origin(1), [6], generation: generation);
+      expect(log.deliveredOf('slow', origin(1)), 0, reason: 'a stale ack must not hide the refilled seq');
+      expect(pending(log, 'slow', origin(1)), [1]);
+    });
+
+    test('a lost range is kept while a sleeping member still lacks it', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      log.checkOrPin('gone', 'gg');
+      pushRun(log, origin(1), 2);
+      log.backdateLastSessionForTest(const Duration(days: 35));
+      log.recordCompletedSession('a');
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.compact();
+      log.compact();
+      expect(log.hasLost(origin(1), 1, 2), isTrue, reason: 'gone is dormant, not forgotten');
+      expect(log.gapFor('gone')[origin(1)], [(0, 2)]);
+    });
+
+    test('a lost range is pruned once every pinned member holds it', () {
+      final log = openLog(tight());
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
+      log.observeClientVector('slow', origin(1), 4);
+      log.compact();
+      expect(log.hasLost(origin(1), 1, 4), isFalse);
+      expect(log.gapFor('slow'), isEmpty);
+    });
+
+    test('a claim below the cursor is believed: the relay serves again what it has', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 4);
+      log.acknowledge('a', origin(1), [1, 2, 3, 4]);
+      expect(log.cursorOf('a', origin(1)), 4);
+
+      log.observeClientVector('a', origin(1), 1); // the device reset its store
+      expect(log.cursorOf('a', origin(1)), 1);
+      expect(pending(log, 'a', origin(1)), [2, 3, 4]);
+    });
+
+    test('a claim below the cursor marks compacted data as lost', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 4);
+      log.acknowledge('a', origin(1), [1, 2, 3, 4]);
+      log.compact();
+      log.observeClientVector('a', origin(1), 1);
+      expect(log.gapFor('a')[origin(1)], [(1, 4)]);
+    });
+
+    test('a crash between a lost mark and the file delete is repaired at startup', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.flushCursors();
+      final index = File('${groupDir().path}/index.json');
+      index.writeAsStringSync('{"${'01' * 16}":{"covered":[[1,2]],"lost":[[1,1]]}}');
+
+      final reopened = openLog();
+      expect(reopened.hasLost(origin(1), 1, 1), isFalse, reason: 'the file is still there, so it is not lost');
+      expect(reopened.readEnvelope(origin(1), 1), isNotNull);
+    });
+
+    test('eviction writes the lost marks before the files go', () {
+      final log = openLog(tight());
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 3, size: 100);
+      final index = File('${groupDir().path}/index.json').readAsStringSync();
+      expect(index, contains('"lost":[[1,1]]'));
+    });
+
+    test('a declared range that starts above the top does not pre-claim later seqs', () {
+      final log = openLog();
+      log.store(origin(1), 600, frame(10));
+      // The relay-side rule lives in the session; the store itself must not
+      // refuse a real seq inside a range nobody holds.
+      expect(log.topOf(origin(1)), 0);
+      expect(log.store(origin(1), 550, frame(10)), isTrue);
     });
 
     test('declaring the lost range absent resolves the lag', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final log = openLog(tight());
       log.checkOrPin('slow', 'ss');
       pushRun(log, origin(1), 6, size: 100);
       log.declareCoverage(origin(1), 0, 4);
@@ -203,23 +318,22 @@ void main() {
       expect(log.gapOrigins('slow'), isEmpty);
     });
 
-    test('the lost range and the lagging cursor are persisted', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+    test('the lost range is persisted and cap pressure is recomputed at startup', () {
+      final log = openLog(tight());
       log.checkOrPin('slow', 'ss');
       pushRun(log, origin(1), 6, size: 100);
       log.compact();
-      final reopened = GroupLog(groupDir(), const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final reopened = GroupLog(groupDir(), tight());
       expect(reopened.hasLost(origin(1), 1, 4), isTrue);
-      expect(reopened.relayVector()[origin(1)], 0);
+      expect(reopened.relayVector()[origin(1)], 6, reason: 'the log is still more than half full');
     });
 
     test('a client that holds the data by LAN moves past the lost range with its vector', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final log = openLog(tight());
       log.checkOrPin('slow', 'ss');
       pushRun(log, origin(1), 6, size: 100);
       log.observeClientVector('slow', origin(1), 4);
       expect(log.cursorOf('slow', origin(1)), 4);
-      expect(log.relayVector()[origin(1)], 6);
     });
   });
 

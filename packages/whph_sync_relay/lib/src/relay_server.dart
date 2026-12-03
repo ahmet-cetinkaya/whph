@@ -220,6 +220,8 @@ final class RelayServer {
       try {
         await session.run(hello);
         _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
+      } on TransportClosedException {
+        _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
       } on Object catch (e) {
         _log('session-error type=${e.runtimeType}');
       } finally {
@@ -319,6 +321,7 @@ final class RelaySession {
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
+  int _generation = 0;
 
   Iterator<(OriginId, int)>? _pending;
   (OriginId, int)? _carried;
@@ -382,6 +385,13 @@ final class RelaySession {
       store.observeClientVector(memberId, entry.key, entry.value);
     }
     await channel.send(VectorExchange(vector: store.relayVector(), refetch: const [], heldEpochs: const []));
+    final gap = store.gapFor(memberId);
+    if (gap.isNotEmpty) {
+      await channel.send(RelayGap({
+        for (final e in gap.entries) e.key: [for (final (from, to) in e.value) SeqRange(from, to)],
+      }));
+    }
+    _generation = store.generationOf(memberId);
     _pending = store.pendingFor(memberId).iterator;
     _vectorExchangeCompleted = true;
     await _sendNextBatch();
@@ -393,6 +403,7 @@ final class RelaySession {
     // flight must not move the cursor over data the member did not confirm.
     if (batch == null || batch.id != batchId) return;
     _inFlight = null;
+    store.persistIndex();
     _acknowledge(batch.items);
     await _sendNextBatch();
   }
@@ -402,7 +413,7 @@ final class RelaySession {
     for (final (origin, seq) in items) {
       byOrigin.putIfAbsent(origin, () => []).add(seq);
     }
-    byOrigin.forEach((origin, seqs) => store.acknowledge(memberId, origin, seqs));
+    byOrigin.forEach((origin, seqs) => store.acknowledge(memberId, origin, seqs, generation: _generation));
   }
 
   /// Sends the next batch of stored envelopes above the member's cursor.
@@ -523,10 +534,6 @@ final class RelaySession {
   /// Stores each pushed envelope once for the whole group (FR-104), then the
   /// ranges the author declared and the manifests that fall inside them.
   void _storeBatch(ChangeBatchMessage batch) {
-    _ingestedEnvelopes += batch.envelopes.length;
-    if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
-      throw const MalformedMessageException('per-session envelope cap exceeded');
-    }
     try {
       for (final envelope in batch.envelopes) {
         final frame = envelope.encode();
@@ -534,7 +541,12 @@ final class RelaySession {
         if (_ingestedBytes > config.maxIngestBytesPerSession) {
           throw const MalformedMessageException('per-session byte cap exceeded');
         }
-        store.store(envelope.origin, envelope.originSeq, frame);
+        // Only stored envelopes count toward the envelope cap: a refused
+        // duplicate or refused re-push costs the relay no disk.
+        if (store.store(envelope.origin, envelope.originSeq, frame)) _ingestedEnvelopes++;
+        if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
+          throw const MalformedMessageException('per-session envelope cap exceeded');
+        }
       }
       _declareRanges(batch);
       for (final manifest in batch.manifests) {
@@ -551,9 +563,10 @@ final class RelaySession {
     }
   }
 
-  /// Records the author's declared ranges, cut at the highest envelope the
-  /// batch carries for that origin, so a declaration cannot claim coverage
-  /// beyond data it pushes.
+  /// Records the author's declared ranges. A range counts only if it starts
+  /// at or below the origin's current top (it cannot leave an undeclared hole
+  /// behind it) and it is cut at the highest envelope the batch carries for
+  /// that origin, so a declaration cannot claim more than the data pushed.
   void _declareRanges(ChangeBatchMessage batch) {
     final pushed = <OriginId, List<int>>{};
     for (final envelope in batch.envelopes) {
@@ -564,6 +577,7 @@ final class RelaySession {
       if (seqs == null) continue;
       final highest = seqs.reduce((a, b) => a > b ? a : b);
       for (final range in entry.value) {
+        if (range.from > store.topOf(entry.key)) continue;
         final to = range.to < highest ? range.to : highest;
         if (to > range.from) store.declareCoverage(entry.key, range.from, to, present: seqs);
       }

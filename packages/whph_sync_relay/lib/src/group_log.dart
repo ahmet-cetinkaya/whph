@@ -56,6 +56,9 @@ final class GroupLog {
   /// Seqs stay below 2^53 so they survive a JSON round trip.
   static const maxSeq = 9007199254740991;
 
+  /// Most gap ranges one `RelayGap` message reports.
+  static const maxGapRanges = 1024;
+
   Map<String, int> _evictedPerMember = {};
   DateTime? _lastCompletedSession;
   bool _dormantNoted = false;
@@ -66,6 +69,10 @@ final class GroupLog {
   int _insertionCounter = 0;
   int _acksSinceFlush = 0;
   bool _indexDirty = false;
+
+  /// Set when the cap forced an eviction or refused a re-push; while it is on
+  /// the relay asks authors for no re-push. Off again below half the cap.
+  bool _capPressure = false;
 
   /// Whether [memberId] may join: non-empty, bounded, no control characters.
   static bool isValidMemberId(String memberId) {
@@ -121,7 +128,7 @@ final class GroupLog {
       return true;
     }
     if (_members.length >= config.memberCountLimit) throw MemberCapExceeded(_members.length);
-    _members[memberId] = _Member(clientStaticHex, DateTime.now(), _startingCursors());
+    _members[memberId] = _Member(clientStaticHex, DateTime.now(), _startingCursors(), _startingCursors());
     _writeMembers();
     return true;
   }
@@ -130,6 +137,14 @@ final class GroupLog {
 
   /// Highest seq of [origin] the member holds contiguously; 0 when unknown.
   int cursorOf(String memberId, OriginId origin) => _members[memberId]?.cursors[_hex(origin)] ?? 0;
+
+  /// Highest seq of [origin] the relay served to the member and the member
+  /// acked; serving resumes here, so nothing is re-served.
+  int deliveredOf(String memberId, OriginId origin) => _members[memberId]?.delivered[_hex(origin)] ?? 0;
+
+  /// Changes whenever the member's delivery position is moved back, so an
+  /// ack from an older session cannot undo that.
+  int generationOf(String memberId) => _members[memberId]?.generation ?? 0;
 
   /// Whether the relay lost any seq of [origin] inside `[from, to]`.
   bool hasLost(OriginId origin, int from, int to) => _origins[origin]?.lost.intersects(from, to) ?? false;
@@ -141,37 +156,81 @@ final class GroupLog {
           if (_isLagging(entry.value, cursorOf(memberId, entry.key))) entry.key,
       ];
 
-  /// Takes the member's own claim of what it holds (its vector entry): a
-  /// device may have received the data by LAN, so this may move the cursor
-  /// over lost seqs. Origins the log does not know are ignored.
+  /// The lost ranges `(from, to]` the member lacks, per origin (relay-gap
+  /// status). At most [maxGapRanges] ranges are reported.
+  Map<OriginId, List<(int, int)>> gapFor(String memberId) {
+    final gap = <OriginId, List<(int, int)>>{};
+    var budget = maxGapRanges;
+    for (final entry in _origins.entries) {
+      if (budget <= 0) break;
+      final ranges = entry.value.lost.rangesAbove(cursorOf(memberId, entry.key)).take(budget).toList();
+      if (ranges.isEmpty) continue;
+      gap[entry.key] = [for (final (lo, hi) in ranges) (lo - 1, hi)];
+      budget -= ranges.length;
+    }
+    return gap;
+  }
+
+  /// Takes the member's own claim of what it holds (its vector entry). A
+  /// device may have received data by LAN, which raises the cursor over lost
+  /// seqs. A claim below the cursor is believed too: the device lost or reset
+  /// data, so the relay serves again what it still has and marks what it
+  /// compacted away as lost. Origins the log does not know are ignored.
   void observeClientVector(String memberId, OriginId origin, int heldThrough) {
     final member = _members[memberId];
     final state = _origins[origin];
     if (member == null || state == null) return;
-    final claimed = heldThrough < topOf(origin) ? heldThrough : topOf(origin);
-    if (claimed > (member.cursors[_hex(origin)] ?? 0)) {
-      member.cursors[_hex(origin)] = claimed;
-      _countAck();
+    final key = _hex(origin);
+    final held = member.cursors[key] ?? 0;
+    final delivered = member.delivered[key] ?? 0;
+    final claim = heldThrough < topOf(origin) ? heldThrough : topOf(origin);
+    if (claim >= held) {
+      if (claim == held) return;
+      member.cursors[key] = claim;
+      if (claim > delivered) member.delivered[key] = claim;
+    } else {
+      final firstStored = state.seqs.isEmpty ? topOf(origin) + 1 : state.seqs.first;
+      final servedFrom = claim > firstStored - 1 ? claim : firstStored - 1;
+      final compactedAway = delivered < servedFrom ? delivered : servedFrom;
+      if (compactedAway > claim) {
+        state.lost.addRange(claim + 1, compactedAway);
+        _indexDirty = true;
+        _writeIndexIfDirty();
+      }
+      member.cursors[key] = claim;
+      member.delivered[key] = servedFrom;
+      member.generation++;
     }
+    _countAck();
   }
 
   /// Acknowledges delivered [seqs] (ascending) of [origin] for [memberId]. The
-  /// cursor moves only across seqs the member provably holds: it stops at a
-  /// lost range, so data the relay no longer has is never skipped silently.
-  void acknowledge(String memberId, OriginId origin, List<int> seqs) {
+  /// held cursor moves only across seqs that are not lost, so data the relay
+  /// no longer has is never skipped silently. The delivery position moves to
+  /// the last acked seq, unless the ack belongs to a session older than the
+  /// last time that position was moved back ([generation]).
+  void acknowledge(String memberId, OriginId origin, List<int> seqs, {int? generation}) {
     final member = _members[memberId];
     final state = _origins[origin];
-    if (member == null || state == null) return;
-    var cursor = member.cursors[_hex(origin)] ?? 0;
+    if (member == null || state == null || seqs.isEmpty) return;
+    final key = _hex(origin);
+    var held = member.cursors[key] ?? 0;
     for (final seq in seqs) {
-      if (seq <= cursor) continue;
-      if (state.lost.intersects(cursor + 1, seq - 1)) break;
-      cursor = seq;
+      if (seq <= held) continue;
+      if (state.lost.intersects(held + 1, seq - 1)) break;
+      held = seq;
     }
-    if (cursor != (member.cursors[_hex(origin)] ?? 0)) {
-      member.cursors[_hex(origin)] = cursor;
-      _countAck();
+    var changed = held != (member.cursors[key] ?? 0);
+    member.cursors[key] = held;
+    if (generation == null || generation == member.generation) {
+      final delivered = member.delivered[key] ?? 0;
+      final last = seqs.last > held ? seqs.last : held;
+      if (last > delivered) {
+        member.delivered[key] = last;
+        changed = true;
+      }
     }
+    if (changed) _countAck();
   }
 
   void flushCursors() {
@@ -184,28 +243,31 @@ final class GroupLog {
   /// Highest seq up to which the relay's coverage of [origin] is contiguous.
   int topOf(OriginId origin) => _origins[origin]?.covered.contiguousFromOne ?? 0;
 
-  /// Relay vector: coverage top per origin, lowered to the lowest cursor of an
-  /// active lagging member so that authors re-push what was lost.
+  /// Relay vector: coverage top per origin. While the log has room it is
+  /// lowered to just below the lowest lost seq an active member lacks, so that
+  /// authors re-push it. Under cap pressure the relay would refuse that
+  /// re-push, so it asks for nothing.
   Map<OriginId, int> relayVector() {
     final vector = <OriginId, int>{};
     for (final entry in _origins.entries) {
       var advertised = topOf(entry.key);
-      for (final memberEntry in _members.entries) {
-        if (!_isActive(memberEntry.value)) continue;
-        final cursor = memberEntry.value.cursors[_hex(entry.key)] ?? 0;
-        if (_isLagging(entry.value, cursor) && cursor < advertised) advertised = cursor;
+      if (!_capPressure) {
+        for (final member in _members.values.where(_isActive)) {
+          final lowestLost = entry.value.lost.firstAbove(member.cursors[_hex(entry.key)] ?? 0);
+          if (lowestLost != null && lowestLost - 1 < advertised) advertised = lowestLost - 1;
+        }
       }
       vector[entry.key] = advertised;
     }
     return vector;
   }
 
-  /// Seqs above [cursor] that the relay can serve now, ascending: stored and
-  /// inside contiguous coverage. Lazy, so a large log is never listed at once.
+  /// Seqs above the member's delivery position that the relay can serve now,
+  /// ascending: stored and inside contiguous coverage.
   Iterable<(OriginId, int)> pendingFor(String memberId) sync* {
     for (final origin in _origins.keys.toList()) {
       final top = topOf(origin);
-      final cursor = cursorOf(memberId, origin);
+      final cursor = deliveredOf(memberId, origin);
       final seqs = _origins[origin]?.seqs.where((s) => s > cursor && s <= top).toList() ?? const <int>[];
       for (final seq in seqs) {
         yield (origin, seq);
@@ -227,7 +289,11 @@ final class GroupLog {
     // evicted the oldest data again the two would trade places forever and the
     // lagging member would never settle. Otherwise the member keeps its gap
     // status until it syncs by LAN.
-    if (state.lost.contains(seq) && _totalBytes + frame.length > config.logBytesLimit) return false;
+    final refill = state.lost.contains(seq);
+    if (refill && _totalBytes + frame.length > config.logBytesLimit) {
+      _capPressure = true;
+      return false;
+    }
 
     final file = _envelopeFile(origin, seq);
     _writeAtomic(file, frame);
@@ -235,10 +301,25 @@ final class GroupLog {
     _insertSorted(state.seqs, seq);
     state.covered.add(seq);
     state.lost.remove(seq);
+    if (refill) _rewindDeliveryBelow(origin, seq);
     _totalBytes += frame.length;
     _indexDirty = true;
     _evictOldestIfNeeded();
     return true;
+  }
+
+  /// A lost seq was filled: members that lack it must be served from just
+  /// below it again, even if their delivery position passed it.
+  void _rewindDeliveryBelow(OriginId origin, int seq) {
+    final key = _hex(origin);
+    var moved = false;
+    for (final member in _members.values) {
+      if ((member.cursors[key] ?? 0) >= seq || (member.delivered[key] ?? 0) < seq) continue;
+      member.delivered[key] = seq - 1;
+      member.generation++;
+      moved = true;
+    }
+    if (moved) _writeMembers();
   }
 
   /// Records that the author declared `(from, to]` of [origin] in a batch that
@@ -295,9 +376,13 @@ final class GroupLog {
   /// Deletes an envelope that cannot be served and marks it lost, so authors
   /// re-push it.
   void discardUnreadable(OriginId origin, int seq) {
-    _removeEnvelope(origin, seq);
-    _origins[origin]?.lost.add(seq);
+    final state = _origins[origin];
+    final entry = state == null ? null : _forget(state, seq);
+    if (state == null || entry == null) return;
+    state.lost.add(seq);
     _indexDirty = true;
+    _writeIndexIfDirty();
+    _deleteFile(entry.file);
   }
 
   // --- sessions, compaction, sweep ---------------------------------------------
@@ -330,6 +415,7 @@ final class GroupLog {
       }
     }
     _pruneManifests();
+    if (_totalBytes <= config.logBytesLimit ~/ 2) _capPressure = false;
     _writeIndexIfDirty();
   }
 
@@ -358,21 +444,32 @@ final class GroupLog {
   void _compactOrigin(OriginId origin, List<_Member> active) {
     final state = _origins[origin]!;
     final key = _hex(origin);
-    final passedByActive = active.map((m) => m.cursors[key] ?? 0).reduce((a, b) => a < b ? a : b);
-    final sleepers = _members.values.where((m) => !_isActive(m)).map((m) => m.cursors[key] ?? 0);
-    final lowestSleeper = sleepers.isEmpty ? null : sleepers.reduce((a, b) => a < b ? a : b);
+    final passedByActive = active.map((m) => m.delivered[key] ?? 0).reduce((a, b) => a < b ? a : b);
+    final doomed = state.seqs.where((s) => s <= passedByActive).toList();
+    if (doomed.isNotEmpty) {
+      // A dormant member that lacks what is compacted now is behind a lost
+      // range: it must not skip it silently when it returns (FR-106).
+      final sleepers = _members.values.where((m) => !_isActive(m)).map((m) => m.delivered[key] ?? 0);
+      final lowestSleeper = sleepers.isEmpty ? null : sleepers.reduce((a, b) => a < b ? a : b);
+      if (lowestSleeper != null && lowestSleeper < doomed.last) state.lost.addRange(lowestSleeper + 1, doomed.last);
+      _indexDirty = true;
+      _writeIndexIfDirty();
+      for (final seq in doomed) {
+        _removeEnvelope(origin, seq);
+      }
+    }
+    _pruneLost(state, key);
+  }
 
-    var deletedThrough = 0;
-    for (final seq in state.seqs.where((s) => s <= passedByActive).toList()) {
-      _removeEnvelope(origin, seq);
-      deletedThrough = seq;
+  /// Forgets lost ranges that no pinned member lacks any more. Dormant members
+  /// count: a returning sleeper must still see its gap.
+  void _pruneLost(_OriginState state, String key) {
+    if (state.lost.isEmpty || _members.isEmpty) return;
+    final lowestHeld = _members.values.map((m) => m.cursors[key] ?? 0).reduce((a, b) => a < b ? a : b);
+    if (lowestHeld > 0 && state.lost.intersects(1, lowestHeld)) {
+      state.lost.removeRange(1, lowestHeld);
+      _indexDirty = true;
     }
-    // A dormant member that lacks what was just compacted is behind a lost
-    // range: it must not skip it silently when it returns (FR-106).
-    if (lowestSleeper != null && lowestSleeper < deletedThrough) {
-      state.lost.addRange(lowestSleeper + 1, deletedThrough);
-    }
-    if (deletedThrough > 0) _indexDirty = true;
   }
 
   bool _isLagging(_OriginState state, int cursor) => state.lost.intersects(cursor + 1, maxSeq);
@@ -398,17 +495,26 @@ final class GroupLog {
     return _origins[origin] = _OriginState();
   }
 
-  void _removeEnvelope(OriginId origin, int seq) {
-    final state = _origins[origin];
-    final entry = state?.entries.remove(seq);
-    if (state == null || entry == null) return;
+  _Entry? _forget(_OriginState state, int seq) {
+    final entry = state.entries.remove(seq);
+    if (entry == null) return null;
     state.seqs.remove(seq);
     _totalBytes -= entry.size;
+    return entry;
+  }
+
+  static void _deleteFile(File file) {
     try {
-      entry.file.deleteSync();
+      file.deleteSync();
     } on FileSystemException {
       // Already gone; the in-memory index is what serves requests.
     }
+  }
+
+  void _removeEnvelope(OriginId origin, int seq) {
+    final state = _origins[origin];
+    final entry = state == null ? null : _forget(state, seq);
+    if (entry != null) _deleteFile(entry.file);
   }
 
   void _pruneManifests() {
@@ -460,21 +566,27 @@ final class GroupLog {
   void _evictOldestIfNeeded() {
     if (_totalBytes <= config.logBytesLimit) return;
     _pruneManifests();
-    var evicted = 0;
+    final doomed = <File>[];
     while (_totalBytes > config.logBytesLimit) {
       final victim = _oldestOrigin();
       if (victim == null) break;
-      final seq = _origins[victim]!.seqs.first;
+      final state = _origins[victim]!;
+      final seq = state.seqs.first;
       for (final entry in _members.entries) {
         if ((entry.value.cursors[_hex(victim)] ?? 0) < seq) {
           _evictedPerMember[entry.key] = (_evictedPerMember[entry.key] ?? 0) + 1;
         }
       }
-      _removeEnvelope(victim, seq);
-      _origins[victim]!.lost.add(seq);
-      evicted++;
+      doomed.add(_forget(state, seq)!.file);
+      state.lost.add(seq);
     }
-    if (evicted > 0) _indexDirty = true;
+    if (doomed.isEmpty) return;
+    _capPressure = true;
+    // The lost marks reach the disk before the files go: a crash in between
+    // leaves a file that is refilled at startup, never a silent loss.
+    _indexDirty = true;
+    _writeIndexIfDirty();
+    doomed.forEach(_deleteFile);
   }
 
   OriginId? _oldestOrigin() {
@@ -498,6 +610,7 @@ final class GroupLog {
     _totalBytes = 0;
     for (final member in _members.values) {
       member.cursors.clear();
+      member.delivered.clear();
     }
     _dormantNoted = true;
     _writeMeta();
@@ -612,7 +725,21 @@ final class GroupLog {
         state.covered.add(seq);
       }
     }
+    _repairAfterCrash();
+    _capPressure = _totalBytes > config.logBytesLimit ~/ 2;
     _writeIndexIfDirty();
+  }
+
+  /// A seq that has both a file and a lost mark was refilled or its eviction
+  /// was interrupted: keep the file, drop the mark, rewind members that lack it.
+  void _repairAfterCrash() {
+    for (final entry in _origins.entries) {
+      for (final seq in entry.value.seqs.where(entry.value.lost.contains).toList()) {
+        entry.value.lost.remove(seq);
+        _rewindDeliveryBelow(entry.key, seq);
+        _indexDirty = true;
+      }
+    }
   }
 
   void _indexFile(_OriginState state, File file) {
@@ -686,22 +813,33 @@ final class ManifestRef {
 }
 
 final class _Member {
-  _Member(this.staticHex, this.lastSeen, this.cursors);
+  _Member(this.staticHex, this.lastSeen, this.cursors, this.delivered);
 
-  factory _Member.fromJson(Map<String, Object?> json) => _Member(
-        json['static'] as String,
-        DateTime.parse(json['last_seen'] as String),
-        {for (final e in (json['cursors'] as Map<String, Object?>).entries) e.key: e.value as int},
-      );
+  factory _Member.fromJson(Map<String, Object?> json) {
+    final cursors = {for (final e in (json['cursors'] as Map<String, Object?>).entries) e.key: e.value as int};
+    final delivered = json['delivered'] == null
+        ? Map.of(cursors)
+        : {for (final e in (json['delivered'] as Map<String, Object?>).entries) e.key: e.value as int};
+    return _Member(json['static'] as String, DateTime.parse(json['last_seen'] as String), cursors, delivered);
+  }
 
   final String staticHex;
   DateTime lastSeen;
+
+  /// Per origin hex: highest contiguous seq the member holds.
   final Map<String, int> cursors;
+
+  /// Per origin hex: highest seq served and acked.
+  final Map<String, int> delivered;
+
+  /// Not persisted: guards a running session against a delivery rewind.
+  int generation = 0;
 
   Map<String, Object?> toJson() => {
         'static': staticHex,
         'last_seen': lastSeen.toIso8601String(),
         'cursors': cursors,
+        'delivered': delivered,
       };
 }
 
