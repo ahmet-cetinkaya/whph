@@ -113,6 +113,49 @@ void main() {
         reason: 'no second end marker');
   });
 
+  OriginRegistration registrationFor(int originByte, {int sigByte = 5}) => OriginRegistration(
+        origin: OriginId(Uint8List.fromList(List.filled(16, originByte))),
+        memberPub: List.filled(32, 4),
+        createdHlc: Hlc.pack(1000, 1),
+        sig: List.filled(64, sigByte),
+      );
+
+  test('a bad registration pushed first does not hide the real one for the same origin', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final (channelA, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channelA.receive(), isA<HelloAck>());
+    await channelA.send(OriginRegistry([registrationFor(7, sigByte: 1)]));
+    await channelA.send(VectorExchange(vector: {}));
+    await receiveVector(channelA);
+
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+    expect(await channelB.receive(), isA<HelloAck>());
+    await channelB.send(OriginRegistry([registrationFor(7, sigByte: 2)]));
+    await channelB.send(VectorExchange(vector: {}));
+    final registry = await channelB.receive() as OriginRegistry;
+    expect(registry.entries.map((e) => e.sig.first), unorderedEquals([1, 2]), reason: 'both rows are kept');
+  });
+
+  test('a session that offers more registrations than origins exist is closed', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final (channel, _, sessionRun) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channel.receive(), isA<HelloAck>());
+    final failure = expectLater(sessionRun, throwsA(isA<MalformedMessageException>()));
+    await channel.send(OriginRegistry([
+      for (var i = 0; i < GroupLog.maxOrigins + 1; i++)
+        OriginRegistration(
+          origin: OriginId(Uint8List.fromList([...List.filled(14, 0), i >> 8, i & 255])),
+          memberPub: List.filled(32, 4),
+          createdHlc: Hlc.pack(1000, 1),
+          sig: List.filled(64, 5),
+        ),
+    ]));
+    await failure;
+    expect(store.registrations, isEmpty);
+  });
+
   test('registrations pushed by one member reach the next one before the vector', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
@@ -137,6 +180,51 @@ void main() {
     expect(registry.entries.single.origin, registration.origin);
     expect(GroupLog(Directory('${tempDir.path}/g'), const RelayConfig()).registrations, hasLength(1),
         reason: 'survives a restart');
+  });
+
+  test('an envelope a member relays after the vector exchange is not served back to it', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final first = OriginId(Uint8List.fromList(List.filled(16, 1)));
+    final second = OriginId(Uint8List.fromList(List.filled(16, 2)));
+    // More than one batch of the first origin, so the second origin is reached
+    // only after the member acknowledged the first batch.
+    const count = SyncLimits.maxBatchChanges + 1;
+    for (var seq = 1; seq <= count; seq++) {
+      store.store(first, seq, envelopeFor(first, seq, 'B').encode());
+    }
+    store.declareCoverage(first, 0, count, present: [for (var seq = 1; seq <= count; seq++) seq]);
+    store.store(second, 1, envelopeFor(second, 1, 'C').encode());
+    store.declareCoverage(second, 0, 1, present: [1]);
+
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    final firstBatch = await channel.receive() as ChangeBatchMessage;
+    expect(firstBatch.envelopes, hasLength(SyncLimits.maxBatchChanges));
+
+    // While that batch is unacknowledged, A pushes seq 2 of the second origin.
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        second: [SeqRange(1, 2)]
+      },
+      envelopes: [envelopeFor(second, 2, 'C')],
+    ));
+    expect(await channel.receive(), isA<BatchAck>());
+    await channel.send(BatchAck(firstBatch.batchId));
+
+    final served = <(OriginId, int)>[];
+    while (true) {
+      final message = await channel.receive();
+      final batch = message as ChangeBatchMessage;
+      if (batch.envelopes.isEmpty) break;
+      served.addAll(batch.envelopes.map((e) => (e.origin, e.originSeq)));
+      await channel.send(BatchAck(batch.batchId));
+    }
+    expect(served, [(first, count), (second, 1)], reason: 'seq 2 of the second origin came from this member');
   });
 
   test('a manifest that spans several batches is kept when one batch carries a covered envelope', () async {

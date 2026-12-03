@@ -216,7 +216,7 @@ final class RelayServer {
       if (admitted == null) return;
       transport.acknowledgeAdmission();
       final (hello, store) = admitted;
-      final session = RelaySession(channel: channel, store: store, memberId: hello.memberId, config: config);
+      final session = RelaySession(channel: channel, store: store, memberId: hello.memberId, config: config, log: log);
       try {
         await session.run(hello);
         _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
@@ -307,18 +307,24 @@ final class RelaySession {
     required this.store,
     required this.memberId,
     this.config = const RelayConfig(),
+    this.log,
   });
 
   final SecureChannel channel;
   final GroupLog store;
   final String memberId;
   final RelayConfig config;
+  final void Function(String line)? log;
+
+  /// Most registrations one session may offer; a member knows at most one per origin.
+  static const _maxRegistrationsPerSession = GroupLog.maxOrigins;
 
   static const _batchByteBudget = SyncLimits.maxFrameBytes - 2 * 1024 * 1024;
 
   bool _vectorReceived = false;
   bool _vectorExchangeCompleted = false;
   bool _endMarkerSent = false;
+  int _registrationsOffered = 0;
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
@@ -350,7 +356,7 @@ final class RelaySession {
         final message = await channel.receive();
         switch (message) {
           case OriginRegistry(:final entries):
-            store.addRegistrations(entries);
+            _storeRegistrations(entries);
           case VectorExchange(:final vector):
             if (_vectorReceived) throw const MalformedMessageException('second VectorExchange');
             _vectorReceived = true;
@@ -382,6 +388,16 @@ final class RelaySession {
         store.flushCursors();
       }
     }
+  }
+
+  void _storeRegistrations(List<OriginRegistration> entries) {
+    if (_registrationsOffered + entries.length > _maxRegistrationsPerSession) {
+      throw const MalformedMessageException('per-session registration cap exceeded');
+    }
+    _registrationsOffered += entries.length;
+    final (:added, :dropped) = store.addRegistrations(entries);
+    if (dropped > 0) log?.call('registrations-dropped cap=${GroupLog.maxRegistrations} count=$dropped');
+    if (added > 0) log?.call('registrations-stored count=$added');
   }
 
   Future<void> _answerVector(Map<OriginId, int> clientVector) async {

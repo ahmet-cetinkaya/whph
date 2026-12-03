@@ -53,6 +53,36 @@ void main() {
     });
   });
 
+  group('registrations', () {
+    OriginRegistration registration(int originByte, int sigByte) => OriginRegistration(
+          origin: origin(originByte),
+          memberPub: List.filled(32, 4),
+          createdHlc: Hlc.pack(1000, 1),
+          sig: List.filled(64, sigByte),
+        );
+
+    test('only an exact duplicate is ignored', () {
+      final log = openLog();
+      expect(log.addRegistrations([registration(1, 1), registration(1, 1), registration(1, 2)]).added, 2);
+      expect(log.registrations, hasLength(2));
+    });
+
+    test('rows beyond the cap are dropped and counted', () {
+      final log = openLog();
+      final rows = [
+        for (var i = 0; i < GroupLog.maxRegistrations + 3; i++)
+          OriginRegistration(
+            origin: OriginId(Uint8List.fromList([...List.filled(14, 0), i >> 8, i & 255])),
+            memberPub: List.filled(32, 4),
+            createdHlc: Hlc.pack(1000, 1),
+            sig: List.filled(64, 5),
+          ),
+      ];
+      final result = log.addRegistrations(rows);
+      expect((result.added, result.dropped), (GroupLog.maxRegistrations, 3));
+    });
+  });
+
   group('storing', () {
     test('a second write of the same seq is ignored and counted once', () {
       final log = openLog();

@@ -713,19 +713,29 @@ final class GroupLog {
   /// The registrations the group's members pushed, in arrival order.
   List<OriginRegistration> get registrations => List.unmodifiable(_registrations.values);
 
-  /// Keeps registrations not seen before (first write wins per origin and
-  /// member key) while the cap has room. Returns how many were added.
-  int addRegistrations(Iterable<OriginRegistration> entries) {
+  /// Keeps registrations not seen before, while the cap has room. Only an
+  /// exact duplicate (same origin, member key, hlc and signature) is ignored,
+  /// so a bad row for an origin never hides the real one. Returns how many
+  /// were added and how many were dropped because the cap was reached.
+  ({int added, int dropped}) addRegistrations(Iterable<OriginRegistration> entries) {
     var added = 0;
+    var dropped = 0;
     for (final entry in entries) {
-      if (_registrations.length >= maxRegistrations) break;
-      if (_registrations.putIfAbsent('${_hex(entry.origin)}:${_hexOf(entry.memberPub)}', () => entry) == entry) {
-        added++;
+      final key = _registrationKey(entry);
+      if (_registrations.containsKey(key)) continue;
+      if (_registrations.length >= maxRegistrations) {
+        dropped++;
+        continue;
       }
+      _registrations[key] = entry;
+      added++;
     }
     if (added > 0) _writeRegistrations();
-    return added;
+    return (added: added, dropped: dropped);
   }
+
+  static String _registrationKey(OriginRegistration e) =>
+      '${_hex(e.origin)}:${_hexOf(e.memberPub)}:${e.createdHlc}:${_hexOf(e.sig)}';
 
   void _loadRegistrations() {
     final file = File('${directory.path}/$_registrationsFileName');
@@ -739,7 +749,7 @@ final class GroupLog {
           createdHlc: map['h'] as int,
           sig: _bytesOf(map['s'] as String),
         );
-        _registrations['${_hex(entry.origin)}:${_hexOf(entry.memberPub)}'] = entry;
+        _registrations[_registrationKey(entry)] = entry;
       }
     } on Object {
       throw StateError('registrations.json in ${directory.path} is unreadable');
