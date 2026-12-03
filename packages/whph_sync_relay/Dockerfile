@@ -18,7 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-RUN useradd -u 10001 -m relayuser
+RUN useradd -u 10001 -m relayuser \
+    && mkdir -p /data/relay-state \
+    && chown relayuser /data/relay-state
 
 WORKDIR /home/relayuser
 COPY --from=build /app/packages/whph_sync_relay/relay /usr/local/bin/relay

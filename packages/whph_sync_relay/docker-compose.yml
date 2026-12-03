@@ -1,9 +1,7 @@
-version: '3.8'
-
 services:
   relay:
     build:
-      context: .
+      context: ../..
       dockerfile: packages/whph_sync_relay/Dockerfile
     image: ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest
     container_name: whph-sync-relay
@@ -15,8 +13,6 @@ services:
     secrets:
       - static_key
       - tokens_txt
-    environment:
-      - WHPH_RELAY_STATIC_KEY_FILE=/run/secrets/static_key
     command:
       - "--port"
       - "8787"
