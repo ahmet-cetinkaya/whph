@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/sync/models/sync_relay_config.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 /// The key file could not be read or written safely (D7). A damaged key file
@@ -11,13 +12,15 @@ class SyncKeyStoreException implements Exception {
   String toString() => 'SyncKeyStoreException: $message';
 }
 
-/// The key file as the membership service keeps it: the snapshot plus the
-/// "needs re-pairing" flag set after a key loss (D14).
+/// The key file as the membership service keeps it: the snapshot, the
+/// "needs re-pairing" flag set after a key loss (D14) and the group relay, if
+/// one is set up (its token is a secret like the keys).
 class SyncKeyFileContent {
   final KeyFileSnapshot snapshot;
   final bool needsRepairing;
+  final SyncRelayConfig? relay;
 
-  const SyncKeyFileContent({required this.snapshot, required this.needsRepairing});
+  const SyncKeyFileContent({required this.snapshot, required this.needsRepairing, this.relay});
 }
 
 /// The two local files outside the database (D7): the secret key file

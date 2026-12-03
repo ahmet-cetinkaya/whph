@@ -3,9 +3,11 @@
 // leaves the key file byte-identical).
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:whph/core/application/features/sync/models/sync_relay_config.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_key_store.dart';
 import 'package:whph/infrastructure/shared/features/sync/file_sync_key_store.dart';
 import 'package:whph/infrastructure/shared/utils/owner_only_file_utils.dart';
@@ -105,6 +107,29 @@ void main() {
       expect(read.snapshot.memberId, content.snapshot.memberId);
       expect(read.snapshot.x25519Private, content.snapshot.x25519Private);
       expect(read.needsRepairing, isFalse);
+    });
+  });
+
+  group('relay entry', () {
+    test('the relay round-trips and a file without one reads as no relay', () async {
+      final store = storeWith(null);
+      await store.writeKeyFile(content);
+      expect((await store.readKeyFile())!.relay, isNull);
+
+      final relay = SyncRelayConfig(
+        url: 'wss://relay.example/sync',
+        token: Uint8List.fromList(List.filled(32, 7)),
+        fingerprint: Uint8List.fromList(List.filled(32, 9)),
+        restoreSwitchUsed: true,
+      );
+      await store.writeKeyFile(SyncKeyFileContent(snapshot: content.snapshot, needsRepairing: false, relay: relay));
+
+      final read = (await store.readKeyFile())!.relay!;
+      expect(read.url, relay.url);
+      expect(read.token, relay.token);
+      expect(read.fingerprint, relay.fingerprint);
+      expect(read.peerId, relay.peerId);
+      expect(read.restoreSwitchUsed, isTrue);
     });
   });
 

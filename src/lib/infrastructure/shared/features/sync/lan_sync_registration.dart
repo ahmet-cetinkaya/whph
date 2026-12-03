@@ -7,6 +7,7 @@ import 'package:whph/core/application/features/sync/services/abstraction/i_sync_
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_upgrade_service.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_connector.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_status_store.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_relay_client.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_runtime.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_session_host.dart';
 import 'package:whph/core/application/features/sync/services/sync_ledger_mark_service.dart';
@@ -26,6 +27,7 @@ import 'package:whph/infrastructure/shared/features/sync/lan_sync_peer_connector
 import 'package:whph/infrastructure/shared/features/sync/lan_sync_server.dart';
 import 'package:whph/infrastructure/shared/features/sync/legacy_sync_responder.dart';
 import 'package:whph/infrastructure/shared/features/sync/pairing_rate_limiter.dart';
+import 'package:whph/infrastructure/shared/features/sync/relay_sync_client.dart';
 import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/presentation/ui/shared/utils/device_info_helper.dart';
 
@@ -51,6 +53,9 @@ void registerSyncTransport(IContainer container) {
     ),
   );
   container.registerSingleton<AsyncSessionDevice>((c) => c.resolve<DriftAsyncSessionDevice>());
+  container.registerSingleton<ISyncRelayClient>(
+    (c) => RelaySyncClient(device: c.resolve<AsyncSessionDevice>(), progress: c.resolve<SyncProgressTracker>()),
+  );
   container.registerSingleton<ISyncSessionHost>(
     (c) => DriftSyncSessionHost(
       device: c.resolve<DriftAsyncSessionDevice>(),

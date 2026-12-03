@@ -1724,6 +1724,13 @@ packages:
       relative: true
     source: path
     version: "0.1.0"
+  whph_sync_relay:
+    dependency: "direct dev"
+    description:
+      path: "../packages/whph_sync_relay"
+      relative: true
+    source: path
+    version: "0.1.0"
   win32:
     dependency: transitive
     description:

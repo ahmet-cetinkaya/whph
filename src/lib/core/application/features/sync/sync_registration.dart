@@ -19,6 +19,7 @@ import 'package:whph/core/application/features/sync/queries/get_is_paired_query.
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_connector.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_state_store.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_status_store.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_relay_client.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_runtime.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_session_host.dart';
 import 'package:whph/core/application/features/sync/services/sync_engine_service.dart';
@@ -146,6 +147,7 @@ void _registerSyncEngineServices(IContainer container) {
       host: c.resolve<ISyncSessionHost>(),
       upgradeService: c.resolve<ISyncUpgradeService>(),
       device: c.resolve<AsyncSessionDevice>(),
+      relayClient: c.resolve<ISyncRelayClient>(),
       port: syncLanPort,
       progress: c.resolve<SyncProgressTracker>(),
     ),

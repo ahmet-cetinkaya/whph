@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
+import 'package:whph/core/application/features/sync/models/sync_relay_config.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_key_store.dart';
 import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:whph/infrastructure/shared/utils/owner_only_file_utils.dart';
@@ -401,6 +402,7 @@ Map<String, Object?> _encodeKeyFile(SyncKeyFileContent content) {
     'group_id': snapshot.groupId?.hex,
     'removed': snapshot.removed,
     'needs_repairing': content.needsRepairing,
+    'relay': _encodeRelay(content.relay),
     'epoch_keys': [
       for (final e in snapshot.epochKeys.entries)
         {'counter': e.key.counter, 'creator': e.key.creator, 'key': base64Encode(e.value)},
@@ -417,6 +419,27 @@ Map<String, Object?> _encodeKeyFile(SyncKeyFileContent content) {
         },
     ],
   };
+}
+
+Map<String, Object?>? _encodeRelay(SyncRelayConfig? relay) => relay == null
+    ? null
+    : {
+        'url': relay.url,
+        'token': base64Encode(relay.token),
+        'fingerprint': base64Encode(relay.fingerprint),
+        'restore_switch_used': relay.restoreSwitchUsed,
+      };
+
+/// A key file written before relays existed has no `relay` entry.
+SyncRelayConfig? _decodeRelay(Object? value) {
+  if (value == null) return null;
+  final map = _map(value);
+  return SyncRelayConfig(
+    url: _string(map['url']),
+    token: Uint8List.fromList(base64Decode(_string(map['token']))),
+    fingerprint: Uint8List.fromList(base64Decode(_string(map['fingerprint']))),
+    restoreSwitchUsed: map['restore_switch_used'] == true,
+  );
 }
 
 SyncKeyFileContent _decodeKeyFile(String source) {
@@ -451,7 +474,11 @@ SyncKeyFileContent _decodeKeyFile(String source) {
     revokedAnchors: revokedAnchors,
     removed: json['removed'] == true,
   );
-  return SyncKeyFileContent(snapshot: snapshot, needsRepairing: json['needs_repairing'] == true);
+  return SyncKeyFileContent(
+    snapshot: snapshot,
+    needsRepairing: json['needs_repairing'] == true,
+    relay: _decodeRelay(json['relay']),
+  );
 }
 
 Map<String, Object?> _versionedMap(Object? decoded, [Set<int> supportedVersions = const {_documentVersion}]) {
