@@ -37,6 +37,7 @@ class SyncEngineService implements ISyncRunner {
   Future<void> _queue = Future.value();
 
   Map<OriginId, List<SeqRange>> _relayLost = const {};
+  bool _relayNewKeysPending = false;
 
   SyncEngineService({
     required SyncMembershipService membershipService,
@@ -70,6 +71,10 @@ class SyncEngineService implements ISyncRunner {
   /// Empty when the relay reported none, or this device has since caught up.
   Map<OriginId, List<SeqRange>> get relayLost => _relayLost;
 
+  /// Whether the last relay session held data for epoch keys this device lacks. Keys travel only in LAN sessions,
+  /// so it stays set until one completes (FR-123).
+  bool get relayNewKeysPending => _relayNewKeysPending;
+
   /// Removes the relay of the group: its config (with the restore-switch flag), what the engine
   /// remembers of it and its status row. Waits for a running session, so none is cut off.
   Future<void> removeRelay() => _exclusive(() async {
@@ -78,6 +83,7 @@ class SyncEngineService implements ISyncRunner {
         await _membershipService.setRelay(null);
         await _statusStore.forget(relay.peerId);
         _relayLost = const {};
+        _relayNewKeysPending = false;
       });
 
   /// Syncs with every peer of the group.
@@ -174,7 +180,10 @@ class SyncEngineService implements ISyncRunner {
       if (result is SessionFailed && result.category == SessionFailure.restoreDetected) {
         await _membershipService.setRelayRestoreSwitchUsed(true);
       }
-      if (result.isComplete) _relayLost = result.stats.relayLost;
+      if (result.isComplete) {
+        _relayLost = result.stats.relayLost;
+        _relayNewKeysPending = result.stats.heldMissingKey > 0;
+      }
       return result;
     } on Object catch (error) {
       Logger.warning('relay session ended with ${error.runtimeType}', component: _component);
@@ -186,6 +195,7 @@ class SyncEngineService implements ISyncRunner {
   /// gaps this device has since filled are no longer gaps.
   Future<void> _afterLanSession() async {
     await _membershipService.setRelayRestoreSwitchUsed(false);
+    _relayNewKeysPending = false;
     if (_relayLost.isEmpty) return;
     final Map<String, int> vector;
     try {
