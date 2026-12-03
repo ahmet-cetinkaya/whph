@@ -4,6 +4,7 @@ import 'package:whph/core/application/features/sync/services/abstraction/i_sync_
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_key_store.dart';
 import 'package:whph/core/application/features/sync/services/sync_ledger_mark_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_membership_service.dart';
+import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 /// What the D14 startup check found and did.
@@ -30,13 +31,16 @@ class SyncStartupCheckService {
   final ISyncKeyStore _keyStore;
   final ISyncChangeStore _changeStore;
   final SyncLedgerMarkService _marks;
+  final void Function(String message) _warn;
 
   SyncStartupCheckService({
     required SyncMembershipService membershipService,
     required ISyncKeyStore keyStore,
     required ISyncChangeStore changeStore,
     required SyncLedgerMarkService marks,
-  })  : _membershipService = membershipService,
+    void Function(String message)? warn,
+  })  : _warn = warn ?? _logWarning,
+        _membershipService = membershipService,
         _keyStore = keyStore,
         _changeStore = changeStore,
         _marks = marks;
@@ -107,11 +111,17 @@ class SyncStartupCheckService {
         state.nextSeq - 1 < (mark ?? 0) ||
         state.nextSeq < writtenHigh;
     if (!databaseIsBehind) return SyncStartupAction.normal;
+    if (writtenHigh < state.nextSeq) {
+      _warn('Restore detected while the written watermark could not be saved; '
+          'seqs authored since the last successful flush are not covered by the ledger');
+    }
     await _membershipService.bindIdentityToDatabase();
     await _membershipService.switchOrigin(OriginSwitchReason.restore, sentMark: mark);
     await _membershipService.refresh();
     return SyncStartupAction.restore;
   }
+
+  static void _logWarning(String message) => Logger.warning(message, component: 'SyncStartupCheck');
 
   int? _markOf(String origin) => _keyStore.isReadable ? _keyStore.entryOf(OriginId.fromHex(origin))?.maxSentSeq : null;
 
