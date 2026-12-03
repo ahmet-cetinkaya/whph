@@ -143,6 +143,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
+    expect(find.text('Could not add the relay.'), findsOneWidget);
     expect(find.text('Add relay'), findsOneWidget);
   });
 
@@ -156,6 +157,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
+    expect(find.text('Could not remove the relay.'), findsOneWidget);
     expect(find.text('relay.example:8787'), findsOneWidget);
   });
 
