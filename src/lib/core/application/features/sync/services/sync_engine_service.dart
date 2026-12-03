@@ -70,6 +70,16 @@ class SyncEngineService implements ISyncRunner {
   /// Empty when the relay reported none, or this device has since caught up.
   Map<OriginId, List<SeqRange>> get relayLost => _relayLost;
 
+  /// Removes the relay of the group: its config (with the restore-switch flag), what the engine
+  /// remembers of it and its status row. Waits for a running session, so none is cut off.
+  Future<void> removeRelay() => _exclusive(() async {
+        final relay = _membershipService.relay;
+        if (relay == null) return;
+        await _membershipService.setRelay(null);
+        await _statusStore.forget(relay.peerId);
+        _relayLost = const {};
+      });
+
   /// Syncs with every peer of the group.
   @override
   Future<SyncRunReport> syncAll() => _exclusive(() async {

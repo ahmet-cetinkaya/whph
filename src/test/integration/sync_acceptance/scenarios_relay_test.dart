@@ -18,6 +18,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
 import '../../infrastructure/shared/features/sync/sync_app_test_support.dart';
+import 'package:whph/infrastructure/persistence/features/sync/repositories/drift_sync_peer_status_store.dart';
 import 'support2/data_ops.dart';
 import 'support2/lab.dart';
 
@@ -106,6 +107,32 @@ void main() {
     await addNote(a, 'n2', 'after');
     expect((await lab.engineSync(a, b)).result?.isComplete, isTrue);
     expect(await liveNoteIds(b), {'n1', 'n2'});
+  });
+
+  test('removing the relay clears its config, its restore flag, its gaps and its status row', () async {
+    final config = relayConfig();
+    await a.security.service.setRelay(config);
+    final engine = lab.engineOf(a,
+        relayClient: _GapRelay({
+          OriginId.fromHex(await b.origin()): [SeqRange(0, 5)]
+        }));
+    await engine.syncPeer(config.peerId);
+    await a.security.service.setRelayRestoreSwitchUsed(true);
+    final status = DriftSyncPeerStatusStore(a.db.db);
+    expect(await status.read(config.peerId), isNotNull);
+    expect(engine.relayLost, isNotEmpty);
+
+    await engine.removeRelay();
+
+    expect(a.security.service.relay, isNull);
+    expect((await a.security.keyStore.readKeyFile())!.relay, isNull);
+    expect(await status.read(config.peerId), isNull);
+    expect(engine.relayLost, isEmpty);
+    expect(
+        (await lab.engineOf(a, relayClient: _GapRelay(const {})).syncAll()).peers.map((p) => p.memberId), [b.memberId]);
+
+    await a.security.service.setRelay(config);
+    expect(a.security.service.relay!.restoreSwitchUsed, isFalse, reason: 'a relay added again starts clean');
   });
 
   test('a relay with another key than the pinned one gets no token and no data', () async {
