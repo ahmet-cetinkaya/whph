@@ -82,6 +82,35 @@ void main() {
         ciphertext: List.filled(64, 9),
       );
 
+  test('a manifest that spans several batches is kept when one batch carries a covered envelope', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    final origin = OriginId(Uint8List.fromList(List.filled(16, 2)));
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    expect(await channel.receive(), isA<VectorExchange>());
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 2)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'A'), envelopeFor(origin, 2, 'A')],
+    ));
+    await channel.send(ChangeBatchMessage(
+      batchId: 1,
+      ranges: {
+        origin: [SeqRange(2, 3)]
+      },
+      manifests: [_manifest(origin, 0, 3)],
+      envelopes: [envelopeFor(origin, 3, 'A')],
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(store.manifestsCovering(origin, 3).map((m) => (m.from, m.to)), [(0, 3)]);
+  });
+
   test('member A pushes its own change, B pulls it, A never gets it back (FR-104/FR-106)', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());

@@ -584,9 +584,11 @@ final class RelaySession {
     }
   }
 
+  /// A manifest is kept when it covers an envelope pushed in the same batch.
+  /// It may reach beyond the batch's declared ranges: an author splits its
+  /// batches by size and count, but signs one manifest over a longer run.
   static bool _declared(ChangeBatchMessage batch, OriginManifest manifest) =>
-      (batch.ranges[manifest.origin] ?? const <SeqRange>[])
-          .any((r) => manifest.fromSeq >= r.from && manifest.toSeq <= r.to);
+      batch.envelopes.any((e) => e.origin == manifest.origin && manifest.coversSeq(e.originSeq));
 
   /// Wire size of [manifest]: origin, bounds, hash count, hashes, signature.
   static int _manifestSize(OriginManifest manifest) =>
