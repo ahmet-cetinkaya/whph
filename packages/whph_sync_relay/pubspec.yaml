@@ -1,0 +1,16 @@
+name: whph_sync_relay
+description: Self-hosted store-and-forward sync relay for WHPH (optional; the engine stays LAN-first).
+version: 0.1.0
+publish_to: "none"
+
+environment:
+  sdk: ^3.5.3
+
+dependencies:
+  crypto: ^3.0.3
+  whph_sync_core:
+    path: ../whph_sync_core
+
+dev_dependencies:
+  lints: ^5.0.0
+  test: ^1.25.0

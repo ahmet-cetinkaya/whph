@@ -119,4 +119,26 @@ void main() {
     expect(pair.initiator.stats.envelopesSent, 0);
     expect(a.store.isRowAlive('task', 'fromB'), isTrue, reason: 'receiving continued');
   });
+
+  test('a RelayGap from the peer is recorded and the session still completes', () async {
+    final devices = await _pairedDevices(2);
+    createRow(devices[0], 'r0', 'title');
+    final origin = devices[0].store.localOrigin;
+    final gap = RelayGap({
+      origin: [SeqRange(3, 9)],
+    });
+    final (initiatorTransport, responderTransport) = InMemoryTransport.pair();
+
+    final results = await Future.wait([
+      InMemoryAsyncSessionDevice(devices[1]).initiate(initiatorTransport, peerMemberId: devices[0].memberId),
+      InMemoryAsyncSessionDevice(devices[0]).respond(responderTransport, hooks: SessionHooks(relayGapAfterVector: gap)),
+    ]);
+
+    expect(results.every((result) => result.isComplete), isTrue, reason: '$results');
+    final lost = results[0].stats.relayLost;
+    expect(lost.keys, [origin]);
+    expect(lost[origin]!.single.from, 3);
+    expect(lost[origin]!.single.to, 9);
+    expect(results[1].stats.relayLost, isEmpty);
+  });
 }

@@ -31,7 +31,7 @@ import 'version.dart';
 /// Version of the frame layout defined in this file.
 const syncWireFormatVersion = 1;
 
-/// Message type tags. Tags are never reused (11 and 12 are retired).
+/// Message type tags. Tags are never reused (11 and 12 are retired; 13 is relay-only).
 enum SyncMessageType {
   hello(1),
   helloAck(2),
@@ -42,7 +42,8 @@ enum SyncMessageType {
   keyHandover(7),
   vectorExchange(8),
   changeBatch(9),
-  batchAck(10);
+  batchAck(10),
+  relayGap(13);
 
   const SyncMessageType(this.tag);
 
@@ -100,6 +101,7 @@ abstract final class SyncCodec {
         SyncMessageType.vectorExchange => VectorExchange._read(r),
         SyncMessageType.changeBatch => ChangeBatchMessage._read(r),
         SyncMessageType.batchAck => BatchAck._read(r),
+        SyncMessageType.relayGap => RelayGap._read(r),
       };
       r.expectEnd(type.name);
       return message;
@@ -664,6 +666,69 @@ final class BatchAck extends SyncMessage {
   void _writeBody(ByteWriter w) => w.i64(batchId);
 
   static BatchAck _read(ByteReader r) => BatchAck(r.seq('batch_id'));
+}
+
+/// Relay-leg only: the seq ranges the relay lost (cap eviction, long absence)
+/// before this member held them, so that member cannot get them from the relay
+/// and must run one direct LAN session to catch up (FR-106, FR-123 style).
+///
+/// Body: `u32 n ‖ n × (16B origin ‖ i64 from ‖ i64 to)`, each range `(from, to]`,
+/// ascending by origin then `from`. Sent by the relay after its
+/// [VectorExchange], and only when the member has a gap.
+final class RelayGap extends SyncMessage {
+  RelayGap(Map<OriginId, List<SeqRange>> lost)
+      : lost = Map.unmodifiable({
+          for (final e in lost.entries.where((e) => e.value.isNotEmpty).toList()..sort((a, b) => a.key.compareTo(b.key)))
+            e.key: List<SeqRange>.unmodifiable(e.value.toList()..sort((a, b) => a.from.compareTo(b.from))),
+        }) {
+    for (final ranges in this.lost.values) {
+      _checkDisjoint(ranges);
+    }
+  }
+
+  /// Most ranges one message may carry.
+  static const maxRanges = SyncLimits.maxRangesPerBatch;
+
+  /// Lost ranges per origin, ascending and disjoint.
+  final Map<OriginId, List<SeqRange>> lost;
+
+  int get rangeCount => lost.values.fold(0, (n, list) => n + list.length);
+
+  @override
+  SyncMessageType get type => SyncMessageType.relayGap;
+
+  @override
+  void _writeBody(ByteWriter w) {
+    w.u32(rangeCount);
+    for (final e in lost.entries) {
+      for (final range in e.value) {
+        w
+          ..fixed(e.key.bytes)
+          ..i64(range.from)
+          ..i64(range.to);
+      }
+    }
+  }
+
+  static RelayGap _read(ByteReader r) {
+    final n = r.count('relay gap count', minElementBytes: Id128.length + 16);
+    if (n > maxRanges) throw BatchTooLargeException(n, maxRanges);
+    final lost = <OriginId, List<SeqRange>>{};
+    for (var i = 0; i < n; i++) {
+      final origin = OriginId(r.fixed(Id128.length, 'gap origin'));
+      final from = r.seq('gap from');
+      final to = r.seq('gap to');
+      if (to <= from) throw const MalformedMessageException('relay gap: empty range');
+      lost.putIfAbsent(origin, () => []).add(SeqRange(from, to));
+    }
+    return RelayGap(lost);
+  }
+
+  static void _checkDisjoint(List<SeqRange> sorted) {
+    for (var i = 1; i < sorted.length; i++) {
+      if (sorted[i].from < sorted[i - 1].to) throw const MalformedMessageException('relay gap: ranges overlap');
+    }
+  }
 }
 
 // --- Shared helpers -----------------------------------------------------------

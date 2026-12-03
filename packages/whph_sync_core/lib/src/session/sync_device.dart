@@ -332,8 +332,8 @@ final class SyncDevice {
       await joiner._leaveForGroupSwitch();
     }
     // The signed records behind every flagged anchor travel with the flags,
-    // so the joiner never verifies a flagged member with no cutoff
-    // (U11/Efe-2); they reach its ledger before it joins.
+    // so the joiner never verifies a flagged member with no cutoff: they reach
+    // its ledger before it joins.
     await joiner.ledger.persistRevocations(inviter.ledger.revocations);
     final keys = <EpochId, Uint8List>{
       for (final e in im.keyring.epochs) e: Uint8List.fromList(im.keyring.keyFor(e)!),
@@ -479,7 +479,7 @@ final class SyncDevice {
 
   /// Whether [record] is carried on another device's origin that no member
   /// owns any more (its owner left the group), so peers reject the cell as
-  /// unrooted and only a converged member can still publish it (ACF-49). Only
+  /// unrooted and only a converged member can still publish it. Only
   /// DB-verified records reach this (the caller reads `directoryRevocations`).
   bool _isRevocationOrphaned(RevocationRecord record) {
     final carrier = _revocationCarriers()[_hex(record.sig)];
@@ -530,7 +530,7 @@ final class SyncDevice {
   }
 
   /// Writes this device's own revocation [record]: the ledger first, then the
-  /// DB cell, like `epoch_counter_high` (U11/Efe-1). A ledger write failure
+  /// DB cell, like `epoch_counter_high`. A ledger write failure
   /// throws [SyncLedgerWriteException] before anything is committed.
   Future<void> _commitOwnRevocation(RevocationRecord record) async {
     final recordBytes = encodeRevocationRecord(record);
@@ -544,7 +544,7 @@ final class SyncDevice {
   }
 
   /// Persists the signed revocation records among received [changes] to the
-  /// ledger; awaited before they are committed to the DB (U11/Efe-1). Throws
+  /// ledger; awaited before they are committed to the DB. Throws
   /// [SyncLedgerWriteException] on failure.
   Future<void> retainReceivedRevocations(Iterable<Change> changes) async {
     final retained = [

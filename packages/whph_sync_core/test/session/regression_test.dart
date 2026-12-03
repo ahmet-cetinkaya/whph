@@ -10,7 +10,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 import 'session_test_support.dart';
 
 void main() {
-  // ACF-45 probe 3: the exact 100006 order - everything synced quiet FIRST
+  // Probe 3: the exact 100006 order - everything synced quiet FIRST
   // (rows learned), THEN the receiver restores an older DB (rows lost),
   // then sessions run: the rows must come back AND root.
   test('receiver_restore_after_quiet_loses_and_relearns_rows', () async {
@@ -34,7 +34,7 @@ void main() {
     expect(c.membership.memberById(d2.memberId), isNotNull, reason: 'roots again after the restore');
   });
 
-  // ACF-45 probe 2: the 100006 shape - the receiver's restore keeps the
+  // Probe 2: the 100006 shape - the receiver's restore keeps the
   // ledger current (startup switches the receiver to a NEW origin), the
   // registration belongs to the inviter's post-keyLost origin, and the
   // re-invited member's row is carried by it.
@@ -66,7 +66,7 @@ void main() {
     expect(c.membership.memberById(d2.memberId), isNotNull, reason: 'the invited member roots');
   });
 
-  // ACF-45 probe: a device whose restore rolled the origin-registration
+  // Probe: a device whose restore rolled the origin-registration
   // table back must re-learn registrations from any peer in the next
   // session (the writer sends them unconditionally).
   test('restored_device_relearns_origin_registration_next_session', () async {
@@ -227,7 +227,7 @@ void main() {
     expect(later, isNotNull);
   });
 
-  // Efe P2 (no explicit flush): a write between taking snapshot S and
+  // Probe 2 (no explicit flush): a write between taking snapshot S and
   // restoring S, with no later snapshot, must still switch the origin. The
   // watermark is flushed by the engine itself (session start/end, and before
   // a restore replaces the DB), not only by the app on pause.
@@ -267,7 +267,7 @@ void main() {
     expect(a.store.localOrigin, isNot(originAtSnapshot));
   });
 
-  // Efe P4: security rows and revocations are written through the store
+  // Probe 4: security rows and revocations are written through the store
   // directly (pairing, removal), not through SyncDevice.write; they must mark
   // the watermark dirty too, so a pair-after-snapshot is covered.
   test('security_writes_after_a_snapshot_are_covered_by_the_watermark', () async {
@@ -686,7 +686,7 @@ void main() {
       await a.restoreDb(beforeRemoval);
       final cPub = c.membership.identity.ed25519Pub;
       expect(a.store.rowsOf(SecurityTables.revocation), isEmpty, reason: 'the DB predates the revocation');
-      expect(a.membership.isRevokedEd(cPub), isTrue, reason: 'the ledger keeps the record (U11/Efe-1)');
+      expect(a.membership.isRevokedEd(cPub), isTrue, reason: 'the ledger keeps the record');
       expect(a.membership.isExcluded(cPub), isTrue, reason: 'the anchor flag survives');
       expect(a.membership.activeMembers.map((m) => m.memberId), isNot(contains(c.memberId)));
 

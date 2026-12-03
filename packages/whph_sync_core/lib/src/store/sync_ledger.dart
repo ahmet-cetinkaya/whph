@@ -1,7 +1,7 @@
 /// The sync ledger `sync_ledger.json` (D7, D6b, D14): the device's list of
 /// change-sequence origins with their state, switch reason, sent-seq mark and
 /// HLC high-water mark, plus the signed revocation records of the current
-/// group (U11/Efe-1).
+/// group.
 ///
 /// It lives outside the DB and outside the app data directory (U11), so a
 /// restored or copied data folder can be recognised (D14 startup check
@@ -85,7 +85,7 @@ final class OriginEntry {
       'OriginEntry($origin, ${state.name}, ${reason.name}, sent<=$maxSentSeq, hlc<=$hlcHigh, writtenSeq<$nextSeqHigh, writtenHlc<$hlcHighWritten)';
 }
 
-/// A signed `sync_revocation` record as the ledger keeps it (U11/Efe-1): the
+/// A signed `sync_revocation` record as the ledger keeps it: the
 /// cell value and the `(origin, seq)` of the change that carried it, so the
 /// re-ingested record passes the same revoked-author filter as its DB cell
 /// (D13), plus the revoker's member entry, so the record still verifies when
@@ -175,7 +175,7 @@ abstract interface class SyncLedger {
   Future<void> resetEpochCounterHigh();
 
   /// The signed revocation records this device committed in the current
-  /// group, oldest first (U11/Efe-1). Empty when [isReadable] is `false`.
+  /// group, oldest first. Empty when [isReadable] is `false`.
   List<LedgerRevocation> get revocations;
 
   /// Adds [revocations] (grow-only; duplicates are ignored). Awaited before

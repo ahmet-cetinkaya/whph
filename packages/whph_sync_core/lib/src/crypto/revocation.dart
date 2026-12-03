@@ -267,7 +267,7 @@ final class RevocationSet {
   /// a sealed origin, or lost to a restore), so the caller re-signs them under
   /// its own key on its live origin. Only records [isReissuable] returns
   /// `true` for are considered (C1/C2: own authoring, or a record whose
-  /// carrier lost its owner, ACF-49; never a ledger-only record), and a record already covered
+  /// carrier lost its owner; never a ledger-only record), and a record already covered
   /// by a servable record of the same revoked member is skipped (idempotent,
   /// C3). Cutoffs of unserved records merge by max per origin.
   Map<Uint8List, Map<OriginId, int>> unpublished({

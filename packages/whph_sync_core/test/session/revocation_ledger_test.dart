@@ -1,10 +1,9 @@
-/// Signed revocation records kept in the sync ledger (U11/Efe-1..3): they
+/// Signed revocation records kept in the sync ledger: they
 /// survive a data-folder restore, travel with the flags at pairing, leave
 /// with the group, and their write is never skipped silently. The revoker key
 /// kept next to a record grants no trust, a ledger write failure stops the
-/// session's commits, and a flagged signer without a record is held
-/// (U11/Efe-R1). A ledger-only record never self-extends, rotates or removes
-/// this device (U11/Efe-R2, R3).
+/// session's commits, and a flagged signer without a record is held. A ledger-only record never self-extends, rotates or removes
+/// this device.
 library;
 
 import 'dart:typed_data';
@@ -388,7 +387,7 @@ void main() {
     expect((await runSessionPair(b, d)).responder, isA<SessionFailed>(), reason: 'D rejects revoked B');
   });
 
-  // ACF-49: A revokes X on A's own origin and C holds the record. A second
+  // Case: A revokes X on A's own origin and C holds the record. A second
   // member then registers the same origin (a copied data folder), so the origin
   // is conflicted: peers reject its cells as unrooted and the record can no
   // longer be fetched from it. C, a converged member, re-signs the record on

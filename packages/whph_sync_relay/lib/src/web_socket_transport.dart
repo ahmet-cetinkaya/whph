@@ -1,0 +1,393 @@
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart' show sha1;
+import 'package:whph_sync_core/whph_sync_core.dart';
+
+/// Default relay frame timeouts (FR-103 hardening): a connection that never
+/// finishes its handshake, or a session that goes silent, is closed so one
+/// client cannot hold a log slot or the shared session slot forever.
+const defaultFirstFrameTimeout = Duration(seconds: 10);
+const defaultIdleFrameTimeout = Duration(seconds: 90);
+
+/// Total lifetime of one connection, however active (FR-103: time-bounded).
+const defaultSessionDeadline = Duration(minutes: 15);
+
+/// Every relay-leg WebSocket message is one Noise message, so none may exceed
+/// the Noise message limit. The frame header declares the length before any
+/// payload is read, so an oversized message is refused without buffering it.
+const maxRelayMessageBytes = noiseMaxMessageLength;
+
+/// Inbound messages buffered while the session loop is busy; reading from the
+/// socket pauses beyond this (backpressure).
+const defaultMaxQueuedFrames = 16;
+
+const _webSocketGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const _opContinuation = 0x0;
+const _opBinary = 0x2;
+const _opClose = 0x8;
+const _opPing = 0x9;
+const _opPong = 0xA;
+const _maxControlPayload = 125;
+const _closeNormal = 1000;
+const _closeProtocolError = 1002;
+const _closeTooBig = 1009;
+const _closeGrace = Duration(seconds: 5);
+
+/// [ISyncTransport] over one WebSocket the relay accepted, with first-frame
+/// and idle timeouts, a total session deadline, a per-message size bound
+/// checked from the frame header, and a bounded inbox.
+///
+/// The server side of RFC 6455 is implemented here (binary messages only, no
+/// extensions) because `dart:io`'s `WebSocket` buffers a whole message of any
+/// size before handing it over, which an unauthenticated peer could use to
+/// exhaust memory.
+final class RelayWebSocketTransport implements ISyncTransport {
+  RelayWebSocketTransport._(
+    this._socket, {
+    required this.firstFrameTimeout,
+    required this.idleFrameTimeout,
+    required Duration sessionDeadline,
+    required this.maxMessageBytes,
+    required this.maxQueuedFrames,
+  }) {
+    _subscription = _socket.listen(_onData, onDone: _onRemoteDone, onError: (_) => _onRemoteDone());
+    _deadline = Timer(sessionDeadline, () => unawaited(close()));
+    _armTimeout(firstFrameTimeout);
+  }
+
+  /// Completes the WebSocket upgrade of [request] and returns the transport,
+  /// or answers `400` and returns null when it is not a valid upgrade.
+  static Future<RelayWebSocketTransport?> accept(
+    HttpRequest request, {
+    Duration firstFrameTimeout = defaultFirstFrameTimeout,
+    Duration idleFrameTimeout = defaultIdleFrameTimeout,
+    Duration sessionDeadline = defaultSessionDeadline,
+    int maxMessageBytes = maxRelayMessageBytes,
+    int maxQueuedFrames = defaultMaxQueuedFrames,
+  }) async {
+    final key = request.headers.value('sec-websocket-key');
+    final version = request.headers.value('sec-websocket-version');
+    if (version != '13' || key == null || key.length != 24) {
+      request.response.statusCode = HttpStatus.badRequest;
+      await request.response.close();
+      return null;
+    }
+    final accepted = base64.encode(sha1.convert(utf8.encode('$key$_webSocketGuid')).bytes);
+    final socket = await request.response.detachSocket(writeHeaders: false);
+    socket
+      ..setOption(SocketOption.tcpNoDelay, true)
+      ..add(utf8.encode(
+        'HTTP/1.1 101 Switching Protocols\r\n'
+        'upgrade: websocket\r\n'
+        'connection: Upgrade\r\n'
+        'sec-websocket-accept: $accepted\r\n\r\n',
+      ));
+    return RelayWebSocketTransport._(
+      socket,
+      firstFrameTimeout: firstFrameTimeout,
+      idleFrameTimeout: idleFrameTimeout,
+      sessionDeadline: sessionDeadline,
+      maxMessageBytes: maxMessageBytes,
+      maxQueuedFrames: maxQueuedFrames,
+    );
+  }
+
+  final Socket _socket;
+  final Duration firstFrameTimeout;
+  final Duration idleFrameTimeout;
+  final int maxMessageBytes;
+  final int maxQueuedFrames;
+
+  final Queue<Uint8List> _inbox = Queue();
+  final Queue<Completer<Uint8List>> _waiting = Queue();
+  late final StreamSubscription<Uint8List> _subscription;
+
+  // Linear reassembly buffer (no per-TCP-chunk full copy)
+  Uint8List _buffer = Uint8List(4096);
+  int _bufferLength = 0;
+  int _bufferOffset = 0;
+
+  BytesBuilder? _fragments;
+  bool _closed = false;
+  bool _paused = false;
+  bool _pongPending = false;
+  bool _admitted = false;
+
+  // Every write waits for the one before it: two overlapping flushes on one
+  // socket throw, which would close a healthy session.
+  Future<void> _writeChain = Future<void>.value();
+  Timer? _timeout;
+  Timer? _deadline;
+
+  @override
+  bool get isClosed => _closed;
+
+  /// Transitions timeout from upgrade/handshake deadline to normal idle timeout
+  /// once admission (token check done) is complete.
+  void acknowledgeAdmission() {
+    if (_closed) return;
+    _admitted = true;
+    _armTimeout(idleFrameTimeout);
+  }
+
+  @override
+  Future<void> send(Uint8List frame) async {
+    if (_closed) throw const TransportClosedException();
+    try {
+      await _write(_encodeFrame(_opBinary, frame));
+    } on Object {
+      _closeNow(code: _closeNormal);
+      throw const TransportClosedException();
+    }
+  }
+
+  @override
+  Future<Uint8List> receive() {
+    if (_inbox.isNotEmpty) {
+      final frame = _inbox.removeFirst();
+      _resumeReading();
+      return Future.value(frame);
+    }
+    if (_closed) return Future.error(const TransportClosedException());
+    final completer = Completer<Uint8List>();
+    _waiting.add(completer);
+    _armTimeout(_admitted ? idleFrameTimeout : firstFrameTimeout);
+    return completer.future;
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closeNow(code: _closeNormal);
+  }
+
+  // --- inbound parsing -------------------------------------------------------
+
+  void _onData(Uint8List chunk) {
+    if (_closed) return;
+    final unconsumed = _bufferLength - _bufferOffset;
+    if (_bufferOffset > 0 && _bufferOffset > _buffer.length ~/ 2) {
+      _buffer.setRange(0, unconsumed, _buffer, _bufferOffset);
+      _bufferOffset = 0;
+      _bufferLength = unconsumed;
+    }
+    if (_bufferLength + chunk.length > _buffer.length) {
+      final newCapacity = (_buffer.length * 2 > _bufferLength + chunk.length)
+          ? _buffer.length * 2
+          : _bufferLength + chunk.length + 4096;
+      final newBuffer = Uint8List(newCapacity);
+      newBuffer.setRange(0, unconsumed, _buffer, _bufferOffset);
+      _buffer = newBuffer;
+      _bufferOffset = 0;
+      _bufferLength = unconsumed;
+    }
+    _buffer.setRange(_bufferLength, _bufferLength + chunk.length, chunk);
+    _bufferLength += chunk.length;
+    _parse();
+  }
+
+  void _parse() {
+    while (!_closed && (_bufferLength - _bufferOffset) >= 2) {
+      if (_inbox.length >= maxQueuedFrames) {
+        _paused = true;
+        _subscription.pause();
+        return;
+      }
+      final header = _readHeader();
+      if (header == null) return;
+      final (frame, consumed) = header;
+      final payload = Uint8List(frame.length);
+      for (var i = 0; i < frame.length; i++) {
+        payload[i] =
+            _buffer[_bufferOffset + frame.payloadOffset + i] ^ _buffer[_bufferOffset + frame.maskOffset + (i & 3)];
+      }
+      _bufferOffset += consumed;
+      if (_bufferOffset == _bufferLength) {
+        _bufferOffset = 0;
+        _bufferLength = 0;
+      }
+      _onFrame(frame.fin, frame.opcode, payload);
+    }
+  }
+
+  /// Parses one complete frame header from the buffer, or null when more
+  /// bytes are needed. Violations close the connection and return null.
+  (_FrameHeader, int)? _readHeader() {
+    final unconsumed = _bufferLength - _bufferOffset;
+    final first = _buffer[_bufferOffset];
+    final second = _buffer[_bufferOffset + 1];
+    final fin = first & 0x80 != 0;
+    final opcode = first & 0x0F;
+    final masked = second & 0x80 != 0;
+    var length = second & 0x7F;
+    var offset = 2;
+    // Reserved bits, unmasked client frames and control-frame misuse are
+    // protocol errors (RFC 6455 section 5).
+    if (first & 0x70 != 0 || !masked) return _fail(_closeProtocolError);
+    if (length == 126) {
+      if (unconsumed < 4) return null;
+      length = (_buffer[_bufferOffset + 2] << 8) | _buffer[_bufferOffset + 3];
+      if (length < 126) return _fail(_closeProtocolError); // Reject non-minimal length encodings
+      offset = 4;
+    } else if (length == 127) {
+      if (unconsumed < 10) return null;
+      final data = ByteData.sublistView(_buffer, _bufferOffset, _bufferOffset + 10);
+      if (data.getUint32(2) != 0) return _fail(_closeTooBig);
+      length = data.getUint32(6);
+      if (length <= 0xFFFF) return _fail(_closeProtocolError); // Reject non-minimal length encodings
+      offset = 10;
+    }
+    if (length > maxMessageBytes) return _fail(_closeTooBig);
+    final isControl = opcode >= _opClose;
+    if (isControl && (!fin || length > _maxControlPayload)) return _fail(_closeProtocolError);
+    final end = offset + 4 + length;
+    if (unconsumed < end) return null;
+    return (_FrameHeader(fin, opcode, length, offset + 4, offset), end);
+  }
+
+  (_FrameHeader, int)? _fail(int code) {
+    _closeNow(code: code);
+    return null;
+  }
+
+  void _onFrame(bool fin, int opcode, Uint8List payload) {
+    switch (opcode) {
+      case _opPing:
+        _writeControl(_opPong, payload);
+      case _opPong:
+        break;
+      case _opClose:
+        _closeNow(code: _closeNormal);
+      case _opBinary:
+        if (_fragments != null) return _closeNow(code: _closeProtocolError);
+        if (fin) return _deliver(payload);
+        _fragments = BytesBuilder(copy: false)..add(payload);
+      case _opContinuation:
+        final fragments = _fragments;
+        if (fragments == null) return _closeNow(code: _closeProtocolError);
+        fragments.add(payload);
+        if (fragments.length > maxMessageBytes) return _closeNow(code: _closeTooBig);
+        if (fin) {
+          _fragments = null;
+          _deliver(fragments.takeBytes());
+        }
+      default:
+        // Text frames and reserved opcodes: the relay leg is binary only.
+        _closeNow(code: _closeProtocolError);
+    }
+  }
+
+  void _deliver(Uint8List message) {
+    _timeout?.cancel();
+    if (_waiting.isNotEmpty) {
+      _waiting.removeFirst().complete(message);
+    } else {
+      _inbox.add(message);
+    }
+  }
+
+  void _resumeReading() {
+    if (_paused && _inbox.length < maxQueuedFrames) {
+      _paused = false;
+      _subscription.resume();
+      _parse();
+    }
+  }
+
+  // --- outbound --------------------------------------------------------------
+
+  void _writeControl(int opcode, Uint8List payload) {
+    if (opcode == _opPong) {
+      if (_pongPending) return;
+      _pongPending = true;
+    }
+    unawaited(_write(_encodeFrame(opcode, payload)).then((_) {
+      if (opcode == _opPong) _pongPending = false;
+    }).catchError((_) {
+      if (opcode == _opPong) _pongPending = false;
+      _closeNow(code: _closeNormal);
+    }));
+  }
+
+  Future<void> _write(Uint8List bytes) {
+    final written = _writeChain.then((_) async {
+      _socket.add(bytes);
+      await _socket.flush();
+    });
+    _writeChain = written.catchError((_) {});
+    return written;
+  }
+
+  /// Server frames are never masked.
+  static Uint8List _encodeFrame(int opcode, Uint8List payload) {
+    final length = payload.length;
+    final header = BytesBuilder(copy: false)..addByte(0x80 | opcode);
+    if (length < 126) {
+      header.addByte(length);
+    } else if (length <= 0xFFFF) {
+      header
+        ..addByte(126)
+        ..add([length >> 8, length & 0xFF]);
+    } else {
+      final extended = ByteData(8)..setUint64(0, length);
+      header
+        ..addByte(127)
+        ..add(extended.buffer.asUint8List());
+    }
+    return (header..add(payload)).takeBytes();
+  }
+
+  // --- lifecycle -------------------------------------------------------------
+
+  void _onRemoteDone() {
+    _closed = true;
+    _timeout?.cancel();
+    _deadline?.cancel();
+    _failWaiters();
+    _socket.destroy();
+  }
+
+  void _closeNow({required int code}) {
+    if (_closed) return;
+    _closed = true;
+    _timeout?.cancel();
+    _deadline?.cancel();
+    _failWaiters();
+    // A peer that stops reading must not keep the socket open: destroy after a
+    // grace period whether or not the close frame was flushed.
+    final grace = Timer(_closeGrace, _socket.destroy);
+    unawaited(_write(_encodeFrame(_opClose, Uint8List.fromList([code >> 8, code & 0xFF])))
+        .catchError((_) {})
+        .whenComplete(() {
+      grace.cancel();
+      _socket.destroy();
+    }));
+    unawaited(_subscription.cancel());
+  }
+
+  void _failWaiters() {
+    for (final waiter in _waiting) {
+      if (!waiter.isCompleted) waiter.completeError(const TransportClosedException());
+    }
+    _waiting.clear();
+  }
+
+  void _armTimeout(Duration d) {
+    _timeout?.cancel();
+    _timeout = Timer(d, () => _closeNow(code: _closeNormal));
+  }
+}
+
+final class _FrameHeader {
+  const _FrameHeader(this.fin, this.opcode, this.length, this.payloadOffset, this.maskOffset);
+
+  final bool fin;
+  final int opcode;
+  final int length;
+  final int payloadOffset;
+  final int maskOffset;
+}

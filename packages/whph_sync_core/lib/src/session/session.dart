@@ -60,7 +60,7 @@ import 'transport.dart';
 
 /// Test hooks of one session side.
 final class SessionHooks {
-  const SessionHooks({this.outgoingBatch, this.afterBatchSent, this.beforeApply});
+  const SessionHooks({this.outgoingBatch, this.afterBatchSent, this.beforeApply, this.relayGapAfterVector});
 
   /// Replaces each outgoing change batch before it is encoded (models a
   /// tampering insider or relay: the receiver must reject the altered item).
@@ -71,6 +71,10 @@ final class SessionHooks {
 
   /// Called before a received data batch is applied.
   final void Function(ChangeBatchMessage batch)? beforeApply;
+
+  /// Sent right after this side's `VectorExchange`, like a relay does for a
+  /// member with a gap (async engine only).
+  final RelayGap? relayGapAfterVector;
 }
 
 /// One side of one sync session (see the library documentation).
@@ -812,7 +816,7 @@ final class SyncSession {
       return;
     }
     // After a ledger write failure nothing more is committed and the cursor
-    // stays put, so the peer sends the rest again next session (U11/Efe-R1).
+    // stays put, so the peer sends the rest again next session.
     if (_storageError) {
       await _send(channel, BatchAck(batch.batchId));
       return;
@@ -962,7 +966,7 @@ final class SyncSession {
   }
 
   /// Persists the revocation records among [changes] to the sync ledger
-  /// before they are committed (U11/Efe-1). Returns `false` on a ledger
+  /// before they are committed. Returns `false` on a ledger
   /// write failure: the caller commits none of them, and the session stops
   /// sending and ends partial with storage error (D7).
   Future<bool> _retainRevocations(List<Change> changes) async {

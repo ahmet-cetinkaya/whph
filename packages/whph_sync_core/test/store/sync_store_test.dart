@@ -133,7 +133,7 @@ void main() {
       expect(s.cursorOf(o1), 30);
     });
 
-    group('stranded members (ACF-37)', () {
+    group('stranded members', () {
       SyncStore storeWithMembers(List<String> memberIds) {
         final s = _store();
         for (final id in memberIds) {
