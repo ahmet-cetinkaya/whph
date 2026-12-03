@@ -9,7 +9,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 
 /// Default relay frame timeouts (FR-103 hardening): a connection that never
 /// finishes its handshake, or a session that goes silent, is closed so one
-/// client cannot hold a mailbox or the shared session slot forever.
+/// client cannot hold a log slot or the shared session slot forever.
 const defaultFirstFrameTimeout = Duration(seconds: 10);
 const defaultIdleFrameTimeout = Duration(seconds: 90);
 
@@ -35,6 +35,7 @@ const _maxControlPayload = 125;
 const _closeNormal = 1000;
 const _closeProtocolError = 1002;
 const _closeTooBig = 1009;
+const _closeGrace = Duration(seconds: 5);
 
 /// [ISyncTransport] over one WebSocket the relay accepted, with first-frame
 /// and idle timeouts, a total session deadline, a per-message size bound
@@ -114,7 +115,11 @@ final class RelayWebSocketTransport implements ISyncTransport {
   bool _closed = false;
   bool _paused = false;
   bool _pongPending = false;
-  int _messagesReceived = 0;
+  bool _admitted = false;
+
+  // Every write waits for the one before it: two overlapping flushes on one
+  // socket throw, which would close a healthy session.
+  Future<void> _writeChain = Future<void>.value();
   Timer? _timeout;
   Timer? _deadline;
 
@@ -125,6 +130,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
   /// once admission (token check done) is complete.
   void acknowledgeAdmission() {
     if (_closed) return;
+    _admitted = true;
     _armTimeout(idleFrameTimeout);
   }
 
@@ -132,8 +138,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
   Future<void> send(Uint8List frame) async {
     if (_closed) throw const TransportClosedException();
     try {
-      _socket.add(_encodeFrame(_opBinary, frame));
-      await _socket.flush();
+      await _write(_encodeFrame(_opBinary, frame));
     } on Object {
       _closeNow(code: _closeNormal);
       throw const TransportClosedException();
@@ -150,7 +155,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
     if (_closed) return Future.error(const TransportClosedException());
     final completer = Completer<Uint8List>();
     _waiting.add(completer);
-    _armTimeout(_messagesReceived == 0 ? firstFrameTimeout : idleFrameTimeout);
+    _armTimeout(_admitted ? idleFrameTimeout : firstFrameTimeout);
     return completer.future;
   }
 
@@ -197,7 +202,8 @@ final class RelayWebSocketTransport implements ISyncTransport {
       final (frame, consumed) = header;
       final payload = Uint8List(frame.length);
       for (var i = 0; i < frame.length; i++) {
-        payload[i] = _buffer[_bufferOffset + frame.payloadOffset + i] ^ _buffer[_bufferOffset + frame.maskOffset + (i & 3)];
+        payload[i] =
+            _buffer[_bufferOffset + frame.payloadOffset + i] ^ _buffer[_bufferOffset + frame.maskOffset + (i & 3)];
       }
       _bufferOffset += consumed;
       if (_bufferOffset == _bufferLength) {
@@ -276,7 +282,6 @@ final class RelayWebSocketTransport implements ISyncTransport {
   }
 
   void _deliver(Uint8List message) {
-    _messagesReceived++;
     _timeout?.cancel();
     if (_waiting.isNotEmpty) {
       _waiting.removeFirst().complete(message);
@@ -300,18 +305,21 @@ final class RelayWebSocketTransport implements ISyncTransport {
       if (_pongPending) return;
       _pongPending = true;
     }
-    try {
-      _socket.add(_encodeFrame(opcode, payload));
-      unawaited(_socket.flush().then((_) {
-        if (opcode == _opPong) _pongPending = false;
-      }).catchError((_) {
-        if (opcode == _opPong) _pongPending = false;
-        _closeNow(code: _closeNormal);
-      }));
-    } on Object {
+    unawaited(_write(_encodeFrame(opcode, payload)).then((_) {
+      if (opcode == _opPong) _pongPending = false;
+    }).catchError((_) {
       if (opcode == _opPong) _pongPending = false;
       _closeNow(code: _closeNormal);
-    }
+    }));
+  }
+
+  Future<void> _write(Uint8List bytes) {
+    final written = _writeChain.then((_) async {
+      _socket.add(bytes);
+      await _socket.flush();
+    });
+    _writeChain = written.catchError((_) {});
+    return written;
   }
 
   /// Server frames are never masked.
@@ -349,12 +357,15 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _timeout?.cancel();
     _deadline?.cancel();
     _failWaiters();
-    try {
-      _socket.add(_encodeFrame(_opClose, Uint8List.fromList([code >> 8, code & 0xFF])));
-      unawaited(_socket.flush().catchError((_) {}).then((_) => _socket.destroy()));
-    } on Object {
+    // A peer that stops reading must not keep the socket open: destroy after a
+    // grace period whether or not the close frame was flushed.
+    final grace = Timer(_closeGrace, _socket.destroy);
+    unawaited(_write(_encodeFrame(_opClose, Uint8List.fromList([code >> 8, code & 0xFF])))
+        .catchError((_) {})
+        .whenComplete(() {
+      grace.cancel();
       _socket.destroy();
-    }
+    }));
     unawaited(_subscription.cancel());
   }
 

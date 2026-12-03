@@ -90,7 +90,7 @@ oldest-first eviction, 32 members per token, dormant group marked after
 - Each connection is closed after 15 minutes, after 128 MiB or 20 000
   envelopes pushed, and when a message exceeds the 64 KiB Noise message size.
 - Log lines (stderr) carry reason categories and counts only: refusals
-  (`auth-failed`, `pin-mismatch`, `mailbox-cap`, ...), session outcomes and
+  (`auth-failed`, `pin-mismatch`, `member-cap`, ...), session outcomes and
   eviction counts. Tokens, keys and envelope content are never logged.
 - After a group-key rotation, a member that only ever reaches the group
   through the relay needs one direct LAN session (or re-pairing) to receive

@@ -1,6 +1,6 @@
 # Relay storage design: shared per-group log with per-member cursors
 
-Status: proposed (replaces per-member mailboxes). Spec change: FR-104, FR-106, FR-107, FR-110 (spec 0002).
+Status: implemented (replaced per-member mailboxes). Spec change: FR-104, FR-106, FR-107, FR-110 (spec 0002).
 
 ## Why
 A per-member mailbox only exists from a member's first connection. A late joiner gets no history, the relay vector never names the member's own origin (so it re-pushes everything), and an empty mailbox swept after 7 days silently drops a recipient. Storing every envelope once per group fixes all three and removes the per-recipient fan-out.
@@ -16,7 +16,7 @@ A per-member mailbox only exists from a member's first connection. A late joiner
 ```
 log/<origin hex>/<seq, 20 digits>.env   one encoded ChangeEnvelope
 log/<origin hex>/<seq, 20 digits>.mf    its single author-signed manifest (optional)
-index.json   { origin: { floor, top } }    floor = highest deleted seq, top = highest contiguous stored seq
+index.json   { origin: { covered: [[lo,hi]..], lost: [[lo,hi]..] } }   persisted per accepted batch; survives compaction
 members.json { memberHex: { static, cursors: {origin: seq}, lastSession } }   pins and cursors in one file
 meta.json    { lastCompletedSession, dormant }
 ```
@@ -33,11 +33,14 @@ The relay's `VectorExchange` reports `top[origin]` for every origin in the group
 - A dormant member does not hold the log. If its cursor is below `floor` (dormant or cap eviction), see Lagging cursors.
 - Pin GC: a member not seen for `reclaimAfter` (90 days) is removed from `members.json`, freeing its slot.
 
+## Coverage and declared ranges
+`covered` holds the seqs of an origin that the relay holds, delivered and compacted, or that the author declared. A pushed batch declares `(from, to]`; seqs in it without an envelope are superseded cells, not missing data. The declaration is cut at the highest envelope the batch carries for that origin, so it cannot claim more than the data pushed. `top` is the highest seq where `covered` is contiguous from 1, so normal holes never stop it. A declaration is unauthenticated, like any push by a token holder; clients still verify manifest signatures.
+
 ## Lagging cursors (no silent data loss)
-For each origin, if any pinned member's cursor is below `floor[origin]`, the relay's `VectorExchange` advertises `min(lagging cursors)` instead of `top`. The author of that origin sees a lower relay frontier and re-pushes from it, and the relay re-stores those envelopes (raising `floor` back down only for them). The lagging member also receives an eviction count. If no author holds the data (author gone, store wiped), the member never advances past the gap; after two sessions with no progress it surfaces an FR-123-style relay-gap status and recovers by one LAN session. Advertising a lower frontier is bounded by the ingest caps.
+`lost` holds seqs the relay removed while a member still lacked them: evicted by the byte cap, unreadable, or compacted while a dormant member's cursor was below them. A member whose cursor is below a lost seq is lagging. For each origin the relay's `VectorExchange` advertises the lowest lagging active cursor instead of `top`, so the author re-pushes from it. An author's re-push of a lost seq is stored only while the cap has room (otherwise the two would evict each other forever); a declared range without an envelope clears the lost seqs as superseded. The cursor itself never jumps a gap: an ack moves it only across seqs that are not lost, and a client's own vector may move it, because that device holds the data (for instance from a LAN session). While data stays lost the member has a relay-gap status (FR-123 style, `gapOrigins`) and recovers by one direct LAN session.
 
 ## Caps (FR-107)
-Per group: log bytes (default 256 MiB, oldest first, raising `floor` and counting members whose cursor fell below it), member count (default 32), manifests: stored once per (origin, from, to) while any covered envelope is kept, accepted only for ranges declared in the same batch, counted in the byte cap, dropped if one cannot fit in a frame with its envelope. Per session: 20,000 envelopes and 128 MiB ingested, 15 minute deadline, 10 s to finish the handshake, one outbound batch in flight, writes awaited with `flush`. Pacing keys on the /64 for IPv6.
+Per group: log bytes (default 256 MiB, oldest first, raising `floor` and counting members whose cursor fell below it), member count (default 32), manifests: stored once per (origin, from, to) file `<from>-<to>.mf` while any covered envelope is kept, accepted only for ranges declared in the same batch, counted in the byte cap, dropped if one cannot fit in a frame with its envelope. Per session: 20,000 envelopes and 128 MiB ingested, 15 minute deadline, 10 s to finish the handshake, one outbound batch in flight, writes awaited with `flush`. Pacing keys on the /64 for IPv6.
 
 ## Session recording (FR-110)
 A session is completed when the vector exchange finished and the transport then closed without a protocol error. `run` records it in a `finally` that checks that state, writes `lastCompletedSession`, and runs compaction. The sweep marks `dormant` at 30 days and removes the group at 90, from `meta.json` alone.

@@ -103,7 +103,7 @@ void main() {
     ));
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(store.loadEnvelopesAbove(origin, 0).map((e) => e.fromSeq), [1]);
+    expect(store.heldSeqs(origin), [1]);
 
     final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
     expect(await channelB.receive(), isA<HelloAck>());
@@ -147,10 +147,10 @@ void main() {
     ));
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
-    expect(store.loadEnvelopesAbove(origin, 0).map((e) => e.fromSeq), [1]);
+    expect(store.heldSeqs(origin), [1]);
   });
 
-  test('envelopes bigger than one frame are served in batches that each fit (M2)', () async {
+  test('envelopes bigger than one frame are served in batches that each fit ', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
     store.checkOrPin('B', 'bb');
@@ -170,6 +170,7 @@ void main() {
       );
       store.store(origin, seq, big.encode());
     }
+    store.declareCoverage(origin, 0, 5, present: [1, 2, 3, 4, 5]);
     final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
     expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
@@ -186,13 +187,14 @@ void main() {
     expect(batches, greaterThan(1));
   });
 
-  test('a truncated stored frame is skipped and deleted, not served forever (M3)', () async {
+  test('a truncated stored frame is skipped and deleted, not served forever ', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
     store.checkOrPin('B', 'bb');
     final origin = OriginId(Uint8List.fromList(List.filled(16, 8)));
     store.store(origin, 1, Uint8List.fromList([1, 2, 3]));
     store.store(origin, 2, envelopeFor(origin, 2, 'A').encode());
+    store.declareCoverage(origin, 0, 2, present: [1, 2]);
     final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
     expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
@@ -200,7 +202,7 @@ void main() {
     expect(await channelB.receive(), isA<VectorExchange>());
     final batch = await channelB.receive() as ChangeBatchMessage;
     expect(batch.envelopes.map((e) => e.originSeq), [2]);
-    expect(store.loadEnvelopesAbove(origin, 0).map((e) => e.fromSeq), [2]);
+    expect(store.heldSeqs(origin), [2]);
   });
 
   test('KeyHandover on the relay leg is refused (FR-104a)', () async {

@@ -129,7 +129,7 @@ void main() {
     expect(logLines, contains('refused reason=auth-failed'));
   });
 
-  test('a second static claiming a pinned member id is refused, also after a restart (M1)', () async {
+  test('a second static claiming a pinned member id is refused, also after a restart', () async {
     await startRelay();
     final first = await connect('A');
     await first.close();
@@ -140,7 +140,7 @@ void main() {
     expect(logLines, contains('refused reason=pin-mismatch'));
   });
 
-  test('probe P3: refused requests do not release connection slots (H1)', () async {
+  test('a refused request does not release a connection slot', () async {
     await startRelay(
         config: const RelayConfig(
       maxConcurrentConnections: 1,
@@ -165,7 +165,7 @@ void main() {
     await first.close();
   });
 
-  test('probe P4: an oversized frame before the handshake closes the connection (H2)', () async {
+  test('an oversized frame before the handshake closes the connection', () async {
     await startRelay();
     final socket = await WebSocket.connect('ws://127.0.0.1:${relay.boundPort}/sync');
     final closed = Completer<void>();
@@ -174,7 +174,7 @@ void main() {
     await closed.future.timeout(const Duration(seconds: 3));
   });
 
-  test('a session is closed at its total deadline even while active (M5)', () async {
+  test('a session is closed at its total deadline even while active ', () async {
     await startRelay(
         config: const RelayConfig(
       minSecondsBetweenHandshakesPerSource: 0,
@@ -184,7 +184,7 @@ void main() {
     await expectLater(channel.receive(), throwsA(isA<TransportClosedException>()));
   });
 
-  test('state directory is owner-only (M6) and group names do not leak the token (L1)', () async {
+  test('state directory is owner-only and group names do not leak the token', () async {
     await startRelay();
     final channel = await connect('A');
     await channel.close();
@@ -195,205 +195,223 @@ void main() {
     expect(groupDir().path, isNot(contains(tokenHex.substring(0, 12))));
   });
 
-  test('late joiner gets history', () async {
-    await startRelay();
-    final origin = OriginId(Uint8List.fromList(List.filled(16, 5)));
-    final channelA = await connect('A');
-    await sendRegistryAndVector(channelA);
-    await channelA.send(ChangeBatchMessage(
+  /// Pushes [seqs] of [origin] as one batch declaring `(0, to]` (holes allowed).
+  Future<void> push(SecureChannel channel, OriginId origin, List<int> seqs, {required String node, int? to}) async {
+    final top = to ?? seqs.last;
+    await channel.send(ChangeBatchMessage(
       batchId: 0,
-      ranges: {origin: [SeqRange(0, 1)]},
-      envelopes: [envelope(origin, 1, 'A')],
+      ranges: {
+        origin: [SeqRange(0, top)]
+      },
+      envelopes: [for (final seq in seqs) envelope(origin, seq, node)],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    await channelA.close();
+  }
 
-    final channelB = await connect('B');
-    await channelB.send(OriginRegistry(const []));
-    await channelB.send(VectorExchange(vector: {}));
-    expect(await channelB.receive(), isA<VectorExchange>());
-    final batch = await channelB.receive() as ChangeBatchMessage;
-    expect(batch.envelopes.single.originSeq, 1);
-    await channelB.send(BatchAck(batch.batchId));
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    await channelB.close();
-  });
-
-  test('no re-push loop: after a full session, client origin is at top in relay vector', () async {
-    await startRelay();
-    final origin = OriginId(Uint8List.fromList(List.filled(16, 6)));
-    final channelA = await connect('A');
-    await sendRegistryAndVector(channelA);
-    await channelA.send(ChangeBatchMessage(
-      batchId: 0,
-      ranges: {origin: [SeqRange(0, 1)]},
-      envelopes: [envelope(origin, 1, 'A')],
-    ));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    await channelA.close();
-
-    final channelA2 = await connect('A');
-    await channelA2.send(OriginRegistry(const []));
-    await channelA2.send(VectorExchange(vector: {origin: 1}));
-    final vectorResp = await channelA2.receive() as VectorExchange;
-    expect(vectorResp.vector[origin], 1);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    await channelA2.close();
-  });
-
-  test('below-floor lagging cursor via real session VectorExchange', () async {
-    await startRelay(config: const RelayConfig(logBytesLimit: 150, minSecondsBetweenHandshakesPerSource: 0));
-    final origin = OriginId(Uint8List.fromList(List.filled(16, 7)));
-
-    // Slow member B connects once and registers origin at cursor 0
-    final channelB0 = await connect('B');
-    await sendRegistryAndVector(channelB0, vector: {origin: 0});
-    await channelB0.close();
-
-    // A pushes enough envelopes to trigger eviction and raise floor above 0
-    final channelA = await connect('A');
-    await sendRegistryAndVector(channelA);
-    for (var i = 1; i <= 6; i++) {
-      await channelA.send(ChangeBatchMessage(
-        batchId: i,
-        ranges: {origin: [SeqRange(i - 1, i)]},
-        envelopes: [envelope(origin, i, 'A')],
-      ));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    await channelA.close();
-
-    // B connects again with empty vector {}, keeping its old cursor at 0 while floor advanced.
-    final channelB = await connect('B');
-    await channelB.send(OriginRegistry(const []));
-    await channelB.send(VectorExchange(vector: {}));
-    final resp = await channelB.receive() as VectorExchange;
-    expect(resp.vector[origin], lessThan(6));
-    await channelB.close();
-  });
-
-  test('group at byte cap with slow member converges', () async {
-    await startRelay(config: const RelayConfig(logBytesLimit: 150, minSecondsBetweenHandshakesPerSource: 0));
-    final origin = OriginId(Uint8List.fromList(List.filled(16, 8)));
-
-    // Slow member B connects once, completes vector exchange with origin at 0, and closes
-    final channelB0 = await connect('B');
-    await sendRegistryAndVector(channelB0, vector: {origin: 0});
-    await channelB0.close();
-
-    // A pushes 6 envelopes past the cap so eviction raises the floor
-    final channelA = await connect('A');
-    await sendRegistryAndVector(channelA);
-    for (var i = 1; i <= 6; i++) {
-      await channelA.send(ChangeBatchMessage(
-        batchId: i,
-        ranges: {origin: [SeqRange(i - 1, i)]},
-        envelopes: [envelope(origin, i, 'A')],
-      ));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    await channelA.close();
-
-    // B connects: relay vector reflects lag/eviction state
-    final channelB = await connect('B');
-    await channelB.send(OriginRegistry(const []));
-    await channelB.send(VectorExchange(vector: {}));
-    final vecB = await channelB.receive() as VectorExchange;
-    expect(vecB.vector[origin], lessThanOrEqualTo(6));
-    // B pulls available envelopes and ACKs them
+  /// Receives and acks batches until the relay is quiet; returns what it sent.
+  Future<List<ChangeEnvelope>> drain(SecureChannel channel) async {
+    final received = <ChangeEnvelope>[];
     try {
       while (true) {
-        final msg = await channelB.receive().timeout(const Duration(milliseconds: 300));
-        if (msg is ChangeBatchMessage) {
-          await channelB.send(BatchAck(msg.batchId));
-        }
+        final message = await channel.receive().timeout(const Duration(milliseconds: 400));
+        if (message is! ChangeBatchMessage) continue;
+        received.addAll(message.envelopes);
+        await channel.send(BatchAck(message.batchId));
       }
     } on TimeoutException {
-      // Expected timeout when catch-up stream finishes
+      return received;
     }
-    await channelB.close();
+  }
 
-    // Author A reconnects: relay vector is lowered to B's lagging cursor, author re-push restores delivery
-    final channelA2 = await connect('A');
-    await channelA2.send(OriginRegistry(const []));
-    await channelA2.send(VectorExchange(vector: {origin: 6}));
-    expect(await channelA2.receive(), isA<VectorExchange>());
-    await channelA2.close();
-
-    final channelB2 = await connect('B');
-    await channelB2.send(OriginRegistry(const []));
-    await channelB2.send(VectorExchange(vector: {}));
-    expect(await channelB2.receive(), isA<VectorExchange>());
-    try {
-      while (true) {
-        final msg = await channelB2.receive().timeout(const Duration(milliseconds: 300));
-        if (msg is ChangeBatchMessage) {
-          await channelB2.send(BatchAck(msg.batchId));
-        }
-      }
-    } on TimeoutException {
-      // Expected timeout when catch-up stream finishes
-    }
-    await channelB2.close();
-  });
-
-  test('40 dropped clients leak no fds', () async {
-    if (!Directory('/proc/self/fd').existsSync()) return;
-    await startRelay();
-
-    for (var i = 0; i < 40; i++) {
-      try {
-        final socket = await Socket.connect('127.0.0.1', relay.boundPort!);
-        socket.add(utf8.encode(
-          'GET /sync HTTP/1.1\r\n'
-          'Host: 127.0.0.1\r\n'
-          'Upgrade: websocket\r\n'
-          'Connection: Upgrade\r\n'
-          'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
-          'Sec-WebSocket-Version: 13\r\n\r\n',
-        ));
-        await socket.flush();
-        socket.add(Uint8List.fromList([0x82, 0x81, 0x00, 0x00, 0x00, 0x00, 0x41]));
-        await socket.flush();
-        socket.destroy();
-      } catch (_) {
-        // Ignored connection drops
-      }
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 600));
-    final finalFds = Directory('/proc/self/fd').listSync().length;
-    expect(finalFds, lessThan(1000));
-  });
-
-  test('FR-110: meta.json lastCompletedSession written after normal session and sweep marks dormant', () async {
-    await startRelay();
-    final channel = await connect('A');
-    await sendRegistryAndVector(channel);
+  /// Opens a session and returns the relay's vector, then drains its batches.
+  Future<(Map<OriginId, int>, List<ChangeEnvelope>)> sync(String member, {Map<OriginId, int>? vector}) async {
+    final channel = await connect(member);
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: vector ?? {}));
+    final relayVector = (await channel.receive() as VectorExchange).vector;
+    final received = await drain(channel);
     await channel.close();
     await Future<void>.delayed(const Duration(milliseconds: 100));
+    return (relayVector, received);
+  }
 
-    final gDir = groupDir();
-    final metaFile = File('${gDir.path}/meta.json');
-    expect(metaFile.existsSync(), isTrue);
-    expect(metaFile.readAsStringSync(), contains('last_completed_session'));
+  OriginId originOf(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
 
-    final store = GroupLog(gDir, relay.config);
-    expect(store.lastCompletedSession, isNotNull);
-    store.backdateLastSessionForTest(const Duration(days: 35));
-    expect(store.isDormant, isTrue);
-    store.sweep();
-    expect(store.isDormantNoted, isTrue);
+  const upgradeRequest = 'GET /sync HTTP/1.1\r\n'
+      'Host: 127.0.0.1\r\n'
+      'Upgrade: websocket\r\n'
+      'Connection: Upgrade\r\n'
+      'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+      'Sec-WebSocket-Version: 13\r\n\r\n';
+
+  test('a late joiner receives the history pushed before it first connected', () async {
+    await startRelay();
+    final origin = originOf(5);
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 3], node: 'A');
+    await channelA.close();
+
+    final (_, received) = await sync('late');
+    expect(received.map((e) => e.originSeq), [1, 2, 3]);
   });
 
-  test('IPv6 pacing key helper and non-minimal length rejection', () {
-    final key1 = pacingKeyOf('2001:db8:1:2:3:4:5:6');
-    final key2 = pacingKeyOf('2001:db8:1:2:ff:ff:ff:ff');
-    expect(key1, key2);
+  test('after a full session the relay vector holds the client origin, so nothing is re-pushed', () async {
+    await startRelay();
+    final origin = originOf(6);
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 3], node: 'A');
+    await channelA.close();
+    await sync('B');
 
-    final key3 = pacingKeyOf('2001:db8:3:4:3:4:5:6');
-    expect(key3, isNot(equals(key1)));
+    final (vector, received) = await sync('A');
+    expect(vector[origin], 3, reason: 'a client that sends only what lies above the relay vector sends nothing');
+    expect(received, isEmpty, reason: 'A authored it all');
+  });
 
-    final keyIpv4 = pacingKeyOf('127.0.0.1');
-    expect(keyIpv4, '127.0.0.1');
+  test('pushing the same seq twice stores it once and delivery still works', () async {
+    await startRelay();
+    final origin = originOf(7);
+    await sync('B');
+    for (var session = 0; session < 2; session++) {
+      final channelA = await connect('A');
+      await sendRegistryAndVector(channelA);
+      await push(channelA, origin, [1, 2], node: 'A');
+      await channelA.close();
+    }
+    final (_, received) = await sync('B');
+    expect(received.map((e) => e.originSeq), [1, 2], reason: 'each envelope once, no batch error');
+  });
+
+  test('declared holes keep the relay top across compaction and a restart', () async {
+    await startRelay();
+    final origin = originOf(8);
+    await sync('B');
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 4], node: 'A', to: 4);
+    await channelA.close();
+    final (_, received) = await sync('B');
+    expect(received.map((e) => e.originSeq), [1, 2, 4]);
+
+    var (vector, _) = await sync('A');
+    expect(vector[origin], 4, reason: 'the hole at 3 was declared, so top moves past it');
+    await relay.stop();
+    await startRelay();
+    (vector, _) = await sync('A');
+    expect(vector[origin], 4, reason: 'compacted and restarted: the relay still knows the origin');
+  });
+
+  test('a member below the log floor is advertised to the author, and a re-push restores its data', () async {
+    final size = envelope(originOf(9), 1, 'A').encode().length;
+    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    final origin = originOf(9);
+    await sync('slow');
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 3, 4, 5, 6], node: 'A');
+    await channelA.close();
+    expect(GroupLog(groupDir(), relay.config).hasLost(origin, 1, 4), isTrue, reason: 'the cap raised the floor');
+
+    final (_, firstPull) = await sync('slow');
+    expect(firstPull.map((e) => e.originSeq), [5, 6]);
+    final (vector, _) = await sync('A');
+    expect(vector[origin], 0, reason: 'slow still lacks 1-4, so A is told to re-push from 0');
+
+    await relay.stop();
+    await startRelay();
+    final reconnect = await connect('A');
+    await sendRegistryAndVector(reconnect);
+    await push(reconnect, origin, [1, 2, 3, 4, 5, 6], node: 'A');
+    await reconnect.close();
+    final (_, secondPull) = await sync('slow');
+    expect(secondPull.map((e) => e.originSeq).toSet(), containsAll([1, 2, 3, 4]));
+    final (healed, _) = await sync('A');
+    expect(healed[origin], 6);
+  });
+
+  test('a group at its byte cap with a slow member keeps the gap visible instead of skipping it', () async {
+    final size = envelope(originOf(10), 1, 'A').encode().length;
+    await startRelay(config: RelayConfig(logBytesLimit: size * 3, minSecondsBetweenHandshakesPerSource: 0));
+    final origin = originOf(10);
+    await sync('slow');
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 3, 4, 5, 6, 7, 8], node: 'A');
+    await channelA.close();
+
+    final (_, pulled) = await sync('slow');
+    expect(pulled.map((e) => e.originSeq), [6, 7, 8]);
+    final log = GroupLog(groupDir(), relay.config);
+    expect(log.gapOrigins('slow'), [origin], reason: 'cursor must not have jumped to 8');
+    expect(log.cursorOf('slow', origin), 0);
+  });
+
+  test('dropping 40 clients mid-session leaves no sockets open', () async {
+    if (!Directory('/proc/self/fd').existsSync()) return;
+    await startRelay();
+    final baseline = Directory('/proc/self/fd').listSync().length;
+
+    for (var i = 0; i < 40; i++) {
+      final socket = await Socket.connect('127.0.0.1', relay.boundPort!);
+      socket.add(utf8.encode(upgradeRequest));
+      await socket.flush();
+      socket.add(Uint8List.fromList([0x82, 0x81, 0, 0, 0, 0, 0x41]));
+      await socket.flush();
+      socket.destroy();
+    }
+    await Future<void>.delayed(const Duration(seconds: 1));
+    final open = Directory('/proc/self/fd').listSync().length - baseline;
+    expect(open, lessThanOrEqualTo(3));
+  });
+
+  test('a frame with a non-minimal length encoding is a protocol error', () async {
+    await startRelay();
+    final socket = await Socket.connect('127.0.0.1', relay.boundPort!);
+    final received = <int>[];
+    final closed = Completer<void>();
+    socket.listen(received.addAll, onDone: closed.complete, onError: (_) => closed.complete());
+    socket.add(utf8.encode(upgradeRequest));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // Binary, masked, 16-bit length marker (126) carrying the length 5.
+    socket.add([0x82, 0xFE, 0x00, 0x05, 0, 0, 0, 0, 1, 2, 3, 4, 5]);
+    await closed.future.timeout(const Duration(seconds: 3));
+    socket.destroy();
+    // A close frame with status 1002 (protocol error), not 1000.
+    final closeFrame = [0x88, 0x02, 0x03, 0xEA];
+    expect(
+      List.generate(received.length - 3, (i) => received.sublist(i, i + 4).toString()),
+      contains(closeFrame.toString()),
+    );
+  });
+
+  test('a completed session writes meta.json and refreshes the member last-seen every time', () async {
+    await startRelay();
+    await sync('A');
+    final meta = File('${groupDir().path}/meta.json');
+    expect(meta.readAsStringSync(), contains('last_completed_session'));
+    final members = File('${groupDir().path}/members.json');
+    final first = members.readAsStringSync();
+
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await sync('A');
+    expect(members.readAsStringSync(), isNot(first), reason: 'last_seen moves on every session, not only at pin time');
+  });
+
+  test('a sweep marks an idle group dormant at 30 days', () async {
+    await startRelay();
+    await sync('A');
+    final log = GroupLog(groupDir(), relay.config);
+    log.backdateLastSessionForTest(const Duration(days: 35));
+    expect(log.isDormant, isTrue);
+    log.sweep();
+    expect(log.isDormantNoted, isTrue);
+  });
+
+  test('IPv6 sources are paced by their /64 prefix', () {
+    expect(pacingKeyOf('2001:db8:1:2:3:4:5:6'), pacingKeyOf('2001:db8:1:2:ff:ff:ff:ff'));
+    expect(pacingKeyOf('2001:db8:3:4:3:4:5:6'), isNot(pacingKeyOf('2001:db8:1:2:3:4:5:6')));
+    expect(pacingKeyOf('127.0.0.1'), '127.0.0.1');
   });
 }

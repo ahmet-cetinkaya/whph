@@ -264,8 +264,8 @@ final class RelayServer {
         _log('refused reason=pin-mismatch');
         return null;
       }
-    } on MailboxCapExceeded {
-      _log('refused reason=mailbox-cap');
+    } on MemberCapExceeded {
+      _log('refused reason=member-cap');
       return null;
     }
     return (hello, store);
@@ -295,6 +295,10 @@ final class RelayServer {
 }
 
 /// The store-and-forward session one client connection runs (FR-104).
+///
+/// After the vector exchange the relay sends one batch at a time and the next
+/// only once the member acknowledged the previous one, so a slow reader never
+/// makes the relay queue the whole log.
 final class RelaySession {
   RelaySession({
     required this.channel,
@@ -315,7 +319,11 @@ final class RelaySession {
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
-  final Map<int, List<StoredEnvelope>> _batchesAwaitingAck = {};
+
+  Iterator<(OriginId, int)>? _pending;
+  (OriginId, int)? _carried;
+  final Map<OriginId, int> _chainEnd = {};
+  _InFlightBatch? _inFlight;
 
   int get ingestedEnvelopes => _ingestedEnvelopes;
 
@@ -332,6 +340,7 @@ final class RelaySession {
     await channel.send(answer);
     if (answer is UpdateRequired) return;
 
+    var closedByPeer = false;
     try {
       while (true) {
         final message = await channel.receive();
@@ -341,126 +350,244 @@ final class RelaySession {
           case VectorExchange(:final vector):
             if (_vectorReceived) throw const MalformedMessageException('second VectorExchange');
             _vectorReceived = true;
-            for (final entry in vector.entries) {
-              store.updateCursor(memberId, entry.key, entry.value);
-            }
-            await _serveLog(vector);
-            _vectorExchangeCompleted = true;
+            await _answerVector(vector);
           case KeyHandover():
+            // FR-104a: the relay leg never carries key material.
             throw const MalformedMessageException('KeyHandover on relay leg');
           case ChangeBatchMessage():
             if (!_vectorReceived) throw const MalformedMessageException('batch before vector');
             _storeBatch(message);
           case BatchAck(:final batchId):
-            _deleteAcked(batchId);
+            await _onAck(batchId);
           default:
             throw MalformedMessageException('unexpected ${message.type.name}');
         }
       }
+    } on TransportClosedException {
+      closedByPeer = true;
+      rethrow;
     } finally {
-      // FR-110: Record completed session in a finally when vector exchange
-      // finished and transport closed without protocol error.
-      if (_vectorReceived && _vectorExchangeCompleted) {
-        store.recordCompletedSession();
+      // FR-110: a session counts as completed only when the vector exchange
+      // finished and the peer then closed normally, not after a protocol error.
+      if (_vectorExchangeCompleted && closedByPeer) {
+        store.recordCompletedSession(memberId);
+      } else {
+        store.flushCursors();
       }
     }
   }
 
-  Future<void> _serveLog(Map<OriginId, int> clientVector) async {
-    final relayVector = store.relayVector();
-    await channel.send(VectorExchange(vector: relayVector, refetch: const [], heldEpochs: const []));
+  Future<void> _answerVector(Map<OriginId, int> clientVector) async {
+    for (final entry in clientVector.entries) {
+      store.observeClientVector(memberId, entry.key, entry.value);
+    }
+    await channel.send(VectorExchange(vector: store.relayVector(), refetch: const [], heldEpochs: const []));
+    _pending = store.pendingFor(memberId).iterator;
+    _vectorExchangeCompleted = true;
+    await _sendNextBatch();
+  }
 
-    final manifests = store.loadManifests();
-    final origins = <OriginId>{...relayVector.keys, ...clientVector.keys};
-    final allEntries = <(OriginId, StoredEnvelope, ChangeEnvelope)>[];
+  Future<void> _onAck(int batchId) async {
+    final batch = _inFlight;
+    // Acks are honoured in order only: an ack for anything but the batch in
+    // flight must not move the cursor over data the member did not confirm.
+    if (batch == null || batch.id != batchId) return;
+    _inFlight = null;
+    _acknowledge(batch.items);
+    await _sendNextBatch();
+  }
 
-    for (final origin in origins) {
-      final clientCursor = clientVector[origin] ?? store.floorOf(origin);
-      final storedEnvelopes = store.loadEnvelopesAbove(origin, clientCursor);
-      for (final stored in storedEnvelopes) {
-        try {
-          final envelope = ChangeEnvelope.decode(stored.frame);
-          if (envelope.origin != stored.origin || envelope.originSeq != stored.fromSeq) {
-            throw const MalformedMessageException('frame does not match its name');
-          }
-          if (envelope.node == memberId) {
-            store.updateCursor(memberId, origin, envelope.originSeq);
-            continue;
-          }
-          allEntries.add((origin, stored, envelope));
-        } on Object {
-          store.deleteEnvelope(stored.origin, stored.fromSeq);
-        }
+  void _acknowledge(List<(OriginId, int)> items) {
+    final byOrigin = <OriginId, List<int>>{};
+    for (final (origin, seq) in items) {
+      byOrigin.putIfAbsent(origin, () => []).add(seq);
+    }
+    byOrigin.forEach((origin, seqs) => store.acknowledge(memberId, origin, seqs));
+  }
+
+  /// Sends the next batch of stored envelopes above the member's cursor.
+  /// Batches that would carry only the member's own envelopes are
+  /// acknowledged without being sent.
+  Future<void> _sendNextBatch() async {
+    while (_inFlight == null) {
+      final batch = _buildBatch();
+      if (batch == null) return;
+      if (batch.message == null) {
+        _acknowledge(batch.items);
+        continue;
+      }
+      _inFlight = batch;
+      await channel.send(batch.message!);
+    }
+  }
+
+  _InFlightBatch? _buildBatch() {
+    final items = <(OriginId, int)>[];
+    final envelopes = <ChangeEnvelope>[];
+    final ranges = <OriginId, List<SeqRange>>{};
+    final manifests = <(OriginId, int, int), OriginManifest>{};
+    var bytes = 0;
+
+    while (items.length < SyncLimits.maxBatchChanges) {
+      final next = _takePending();
+      if (next == null) break;
+      final (origin, seq) = next;
+      final frame = store.readEnvelope(origin, seq);
+      final envelope = frame == null ? null : _decodeMatching(frame, origin, seq);
+      if (envelope == null) {
+        store.discardUnreadable(origin, seq);
+        continue;
+      }
+      final needed = envelope.node == memberId ? const <OriginManifest>[] : _manifestsFor(origin, seq, manifests.keys);
+      final size = frame!.length + needed.fold<int>(0, (sum, m) => sum + _manifestSize(m));
+      if (items.isNotEmpty && bytes + size > _batchByteBudget) {
+        _carried = next;
+        break;
+      }
+      bytes += size;
+      items.add(next);
+      _extendRange(ranges, origin, seq);
+      if (envelope.node == memberId) continue;
+      envelopes.add(envelope);
+      for (final m in needed) {
+        manifests[(origin, m.fromSeq, m.toSeq)] = m;
       }
     }
-
-    var next = 0;
-    while (next < allEntries.length) {
-      final slice = <(OriginId, StoredEnvelope, ChangeEnvelope)>[];
-      final sliceManifests = <OriginManifest>{};
-      var bytes = 0;
-      while (next < allEntries.length && slice.length < SyncLimits.maxBatchChanges) {
-        final (origin, stored, envelope) = allEntries[next];
-        final needed = [
-          for (final m in manifests)
-            if (m.origin == envelope.origin && m.coversSeq(envelope.originSeq) && !sliceManifests.contains(m)) m,
-        ];
-        final size = needed.fold<int>(stored.frame.length, (sum, m) => sum + _manifestSize(m));
-        if (slice.isNotEmpty && bytes + size > _batchByteBudget) break;
-        slice.add(allEntries[next]);
-        sliceManifests.addAll(needed);
-        bytes += size;
-        next++;
-      }
-      final ranges = <OriginId, List<SeqRange>>{};
-      final sliceStored = <StoredEnvelope>[];
-      for (final (origin, stored, envelope) in slice) {
-        ranges.putIfAbsent(origin, () => []).add(SeqRange(envelope.originSeq - 1, envelope.originSeq));
-        sliceStored.add(stored);
-      }
-      final batchId = _nextBatchId++;
-      await channel.send(ChangeBatchMessage(
-        batchId: batchId,
+    if (items.isEmpty) return null;
+    if (envelopes.isEmpty) return _InFlightBatch(-1, items, null);
+    final id = _nextBatchId++;
+    return _InFlightBatch(
+      id,
+      items,
+      ChangeBatchMessage(
+        batchId: id,
         ranges: ranges,
-        manifests: sliceManifests.toList(),
-        envelopes: [for (final (_, _, envelope) in slice) envelope],
-      ));
-      _batchesAwaitingAck[batchId] = sliceStored;
+        manifests: manifests.values.toList(),
+        envelopes: envelopes,
+      ),
+    );
+  }
+
+  (OriginId, int)? _takePending() {
+    final carried = _carried;
+    if (carried != null) {
+      _carried = null;
+      return carried;
+    }
+    final pending = _pending;
+    return pending != null && pending.moveNext() ? pending.current : null;
+  }
+
+  /// Extends the declared range of [origin] up to [seq]. The range starts at
+  /// the previous served seq, so seqs the author declared absent (superseded
+  /// cells) are covered, unless the relay lost data in between (FR-106).
+  void _extendRange(Map<OriginId, List<SeqRange>> ranges, OriginId origin, int seq) {
+    final previous = _chainEnd[origin] ?? store.cursorOf(memberId, origin);
+    final from = store.hasLost(origin, previous + 1, seq - 1) ? seq - 1 : previous;
+    _chainEnd[origin] = seq;
+    final list = ranges.putIfAbsent(origin, () => []);
+    if (list.isNotEmpty && list.last.to == from) {
+      list[list.length - 1] = SeqRange(list.last.from, seq);
+    } else {
+      list.add(SeqRange(from, seq));
     }
   }
 
+  ChangeEnvelope? _decodeMatching(Uint8List frame, OriginId origin, int seq) {
+    try {
+      final envelope = ChangeEnvelope.decode(frame);
+      return envelope.origin == origin && envelope.originSeq == seq ? envelope : null;
+    } on Object {
+      return null;
+    }
+  }
+
+  List<OriginManifest> _manifestsFor(OriginId origin, int seq, Iterable<(OriginId, int, int)> already) {
+    final found = <OriginManifest>[];
+    for (final ref in store.manifestsCovering(origin, seq)) {
+      if (already.contains((origin, ref.from, ref.to))) continue;
+      final bytes = store.readManifest(ref);
+      if (bytes == null) continue;
+      try {
+        final reader = ByteReader(bytes);
+        final manifest = OriginManifest.readFrom(reader);
+        reader.expectEnd('manifest');
+        found.add(manifest);
+      } on Object {
+        // An unreadable manifest is skipped; the author's next push replaces it.
+      }
+    }
+    return found;
+  }
+
+  /// Stores each pushed envelope once for the whole group (FR-104), then the
+  /// ranges the author declared and the manifests that fall inside them.
   void _storeBatch(ChangeBatchMessage batch) {
     _ingestedEnvelopes += batch.envelopes.length;
     if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
       throw const MalformedMessageException('per-session envelope cap exceeded');
     }
-    for (final envelope in batch.envelopes) {
-      final frame = envelope.encode();
-      _ingestedBytes += frame.length;
-      if (_ingestedBytes > config.maxIngestBytesPerSession) {
-        throw const MalformedMessageException('per-session byte cap exceeded');
+    try {
+      for (final envelope in batch.envelopes) {
+        final frame = envelope.encode();
+        _ingestedBytes += frame.length;
+        if (_ingestedBytes > config.maxIngestBytesPerSession) {
+          throw const MalformedMessageException('per-session byte cap exceeded');
+        }
+        store.store(envelope.origin, envelope.originSeq, frame);
       }
-      store.store(envelope.origin, envelope.originSeq, frame);
+      _declareRanges(batch);
+      for (final manifest in batch.manifests) {
+        if (!_declared(batch, manifest)) continue;
+        final writer = ByteWriter();
+        manifest.writeTo(writer);
+        store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
+      }
+      store.persistIndex();
+    } on ArgumentError {
+      throw const MalformedMessageException('sequence outside the accepted range');
+    } on OriginCapExceeded {
+      throw const MalformedMessageException('origin cap exceeded');
     }
-    for (final manifest in batch.manifests) {
-      final w = ByteWriter();
-      manifest.writeTo(w);
-      store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, w.take());
-    }
-    store.pruneManifests();
   }
 
-  void _deleteAcked(int batchId) {
-    final slice = _batchesAwaitingAck.remove(batchId);
-    if (slice == null) return;
-    for (final e in slice) {
-      store.updateCursor(memberId, e.origin, e.fromSeq);
+  /// Records the author's declared ranges, cut at the highest envelope the
+  /// batch carries for that origin, so a declaration cannot claim coverage
+  /// beyond data it pushes.
+  void _declareRanges(ChangeBatchMessage batch) {
+    final pushed = <OriginId, List<int>>{};
+    for (final envelope in batch.envelopes) {
+      pushed.putIfAbsent(envelope.origin, () => []).add(envelope.originSeq);
     }
-    store.pruneManifests();
+    for (final entry in batch.ranges.entries) {
+      final seqs = pushed[entry.key];
+      if (seqs == null) continue;
+      final highest = seqs.reduce((a, b) => a > b ? a : b);
+      for (final range in entry.value) {
+        final to = range.to < highest ? range.to : highest;
+        if (to > range.from) store.declareCoverage(entry.key, range.from, to, present: seqs);
+      }
+    }
   }
 
+  static bool _declared(ChangeBatchMessage batch, OriginManifest manifest) =>
+      (batch.ranges[manifest.origin] ?? const <SeqRange>[])
+          .any((r) => manifest.fromSeq >= r.from && manifest.toSeq <= r.to);
+
+  /// Wire size of [manifest]: origin, bounds, hash count, hashes, signature.
   static int _manifestSize(OriginManifest manifest) =>
       16 + 8 + 8 + 4 + manifest.hashes.length * changeHashLength + signatureLength;
+}
+
+final class _InFlightBatch {
+  const _InFlightBatch(this.id, this.items, this.message);
+
+  final int id;
+
+  /// Every (origin, seq) the batch accounts for, including the member's own
+  /// envelopes, which are acknowledged but not sent.
+  final List<(OriginId, int)> items;
+  final ChangeBatchMessage? message;
 }
 
 Uint8List _hexDecode(String hex) {

@@ -1,8 +1,11 @@
+// ignore_for_file: implementation_imports
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
+import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
+import 'package:whph_sync_relay/src/seq_set.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
 void main() {
@@ -11,131 +14,397 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('whph-relay-grouplog-');
-    config = const RelayConfig(logBytesLimit: 1024, memberCountLimit: 3);
+    config = const RelayConfig(logBytesLimit: 1000, memberCountLimit: 3, cursorFlushEvery: 1);
   });
 
   tearDown(() async {
     await tempDir.delete(recursive: true);
   });
 
-  GroupLog newStore() => GroupLog(Directory('${tempDir.path}/group1'), config);
-
+  Directory groupDir([String name = 'group']) => Directory('${tempDir.path}/$name');
+  GroupLog openLog([RelayConfig? override, String name = 'group']) => GroupLog(groupDir(name), override ?? config);
   OriginId origin(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
-
   Uint8List frame(int size) => Uint8List.fromList(List.filled(size, 7));
 
-  test('stores and loads envelopes above cursor', () {
-    final store = newStore();
-    store.store(origin(1), 3, frame(10));
-    store.store(origin(1), 9, frame(10));
-    store.store(origin(2), 5, frame(10));
+  /// Stores seqs 1..[count] of [o], declared as one contiguous range.
+  void pushRun(GroupLog log, OriginId o, int count, {int size = 10}) {
+    for (var seq = 1; seq <= count; seq++) {
+      log.store(o, seq, frame(size));
+    }
+    log.declareCoverage(o, 0, count, present: [for (var seq = 1; seq <= count; seq++) seq]);
+  }
 
-    expect(store.loadEnvelopesAbove(origin(1), 2).map((e) => e.fromSeq), [3, 9]);
-    expect(store.loadEnvelopesAbove(origin(1), 5).map((e) => e.fromSeq), [9]);
-    expect(store.loadEnvelopesAbove(origin(2), 0).map((e) => e.fromSeq), [5]);
+  List<int> pending(GroupLog log, String member, OriginId o) => [
+        for (final (origin, seq) in log.pendingFor(member))
+          if (origin == o) seq,
+      ];
+
+  group('storing', () {
+    test('a second write of the same seq is ignored and counted once', () {
+      final log = openLog();
+      expect(log.store(origin(1), 1, frame(100)), isTrue);
+      expect(log.store(origin(1), 1, frame(100)), isFalse);
+      log.declareCoverage(origin(1), 0, 1);
+      log.checkOrPin('a', 'aa');
+      expect(pending(log, 'a', origin(1)), [1], reason: 'served once');
+
+      log.acknowledge('a', origin(1), [1]);
+      log.compact();
+      expect(log.readEnvelope(origin(1), 1), isNull, reason: 'one delete removes the only copy');
+      expect(log.store(origin(1), 1, frame(100)), isFalse, reason: 'a compacted seq is not stored again');
+    });
+
+    test('a seq of 2^53 or more is refused', () {
+      final log = openLog();
+      expect(() => log.store(origin(1), 9007199254740992, frame(10)), throwsArgumentError);
+      expect(log.store(origin(1), 9007199254740991, frame(10)), isTrue);
+    });
+
+    test('origins beyond the cap are refused', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 1 << 30));
+      for (var i = 0; i < GroupLog.maxOrigins; i++) {
+        log.store(OriginId(Uint8List.fromList([...List.filled(14, 0), i >> 8, i & 0xff])), 1, frame(1));
+      }
+      expect(() => log.store(origin(250), 1, frame(1)), throwsA(isA<OriginCapExceeded>()));
+    });
   });
 
-  test('cursor advance requires contiguous seq updates', () {
-    final store = newStore();
-    store.checkOrPin('m1', 'aa');
-    expect(store.getCursor('m1', origin(1)), 0);
+  group('coverage and the relay vector', () {
+    test('a declared range with a hole lets the top move past it', () {
+      final log = openLog();
+      for (final seq in [1, 2, 4, 5]) {
+        log.store(origin(1), seq, frame(10));
+      }
+      log.declareCoverage(origin(1), 0, 5);
+      expect(log.topOf(origin(1)), 5);
+      expect(log.relayVector()[origin(1)], 5);
+    });
 
-    store.updateCursor('m1', origin(1), 3);
-    expect(store.getCursor('m1', origin(1)), 3);
+    test('without a declaration the top stops at the first hole', () {
+      final log = openLog();
+      for (final seq in [1, 2, 4, 5]) {
+        log.store(origin(1), seq, frame(10));
+      }
+      expect(log.topOf(origin(1)), 2);
+    });
+
+    test('top and floor survive compaction and a restart', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 4);
+      log.acknowledge('a', origin(1), [1, 2, 3, 4]);
+      log.compact();
+      expect(log.readEnvelope(origin(1), 4), isNull);
+      expect(log.topOf(origin(1)), 4, reason: 'compaction must not make the relay forget the origin');
+
+      final reopened = openLog();
+      expect(reopened.topOf(origin(1)), 4);
+      expect(reopened.relayVector()[origin(1)], 4);
+    });
   });
 
-  test('member count cap refuses the N+1th member (FR-107)', () {
-    final store = newStore();
-    store.checkOrPin('m1', 'aa');
-    store.checkOrPin('m2', 'bb');
-    store.checkOrPin('m3', 'cc');
-    expect(() => store.checkOrPin('m4', 'dd'), throwsA(isA<MailboxCapExceeded>()));
-    expect(store.checkOrPin('m1', 'aa'), isTrue);
+  group('cursors', () {
+    test('a new member starts at the retained history and receives all of it', () {
+      final log = openLog();
+      pushRun(log, origin(1), 3);
+      log.checkOrPin('late', 'cc');
+      expect(pending(log, 'late', origin(1)), [1, 2, 3]);
+    });
+
+    test('an ack that leaves a gap does not move the cursor over it', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('b', 'bb');
+      pushRun(log, origin(1), 6, size: 100); // 250 bytes holds two: 1-4 are evicted
+      expect(log.hasLost(origin(1), 1, 4), isTrue);
+
+      log.acknowledge('b', origin(1), [5, 6]);
+      expect(log.cursorOf('b', origin(1)), 0, reason: 'seqs 1-4 were never delivered to b');
+      expect(log.gapOrigins('b'), [origin(1)]);
+    });
+
+    test('the cursor follows acks that are contiguous', () {
+      final log = openLog();
+      log.checkOrPin('b', 'bb');
+      pushRun(log, origin(1), 4);
+      log.acknowledge('b', origin(1), [1, 2]);
+      expect(log.cursorOf('b', origin(1)), 2);
+      log.acknowledge('b', origin(1), [3, 4]);
+      expect(log.cursorOf('b', origin(1)), 4);
+    });
+
+    test('a declared hole does not stop the cursor', () {
+      final log = openLog();
+      log.checkOrPin('b', 'bb');
+      for (final seq in [1, 3]) {
+        log.store(origin(1), seq, frame(10));
+      }
+      log.declareCoverage(origin(1), 0, 3);
+      log.acknowledge('b', origin(1), [1, 3]);
+      expect(log.cursorOf('b', origin(1)), 3);
+    });
+
+    test('the cursor is persisted and survives a restart', () {
+      final log = openLog();
+      log.checkOrPin('b', 'bb');
+      pushRun(log, origin(1), 3);
+      log.acknowledge('b', origin(1), [1, 2]);
+      log.flushCursors();
+      expect(openLog().cursorOf('b', origin(1)), 2);
+    });
   });
 
-  test('byte bound evicts oldest first and counts it (FR-107)', () {
-    final store = newStore();
-    store.checkOrPin('m1', 'aa');
-    store.store(origin(1), 1, frame(400));
-    sleep(const Duration(milliseconds: 5));
-    store.store(origin(1), 2, frame(400));
-    sleep(const Duration(milliseconds: 5));
-    store.store(origin(1), 3, frame(400));
+  group('lagging members (no silent loss)', () {
+    test('a cap eviction below a member cursor lowers the advertised vector to it', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
 
-    final remaining = store.loadEnvelopesAbove(origin(1), 0).map((e) => e.fromSeq).toList();
-    expect(remaining, isNot(contains(1)));
-    final counters = store.takeEvictionCounters();
-    final totalEvicted = counters.values.fold<int>(0, (a, b) => a + b);
-    expect(counters['m1'] ?? totalEvicted, greaterThan(0));
+      expect(log.topOf(origin(1)), 6);
+      expect(log.relayVector()[origin(1)], 0, reason: 'slow lacks the evicted seqs, so authors must re-push from 0');
+    });
+
+    test('a re-push of lost data is refused while the cap is full and the gap stays visible', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
+
+      expect(log.store(origin(1), 1, frame(100)), isFalse);
+      expect(log.hasLost(origin(1), 1, 1), isTrue);
+      expect(log.readEnvelope(origin(1), 5), isNotNull, reason: 'the re-push must not evict what is held');
+      expect(log.gapOrigins('slow'), [origin(1)]);
+    });
+
+    test('a returning dormant member is advertised and an author re-push restores its data', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      log.checkOrPin('gone', 'gg');
+      pushRun(log, origin(1), 2);
+      log.backdateLastSessionForTest(const Duration(days: 35));
+      log.recordCompletedSession('a');
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.compact();
+      expect(log.pendingFor('gone').toList(), isEmpty);
+
+      log.checkOrPin('gone', 'gg'); // gone returns
+      expect(log.relayVector()[origin(1)], 0, reason: 'authors must re-push from gone cursor');
+
+      expect(log.store(origin(1), 1, frame(10)), isTrue);
+      expect(log.store(origin(1), 2, frame(10)), isTrue);
+      expect(pending(log, 'gone', origin(1)), [1, 2]);
+      expect(log.relayVector()[origin(1)], 2);
+    });
+
+    test('declaring the lost range absent resolves the lag', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
+      log.declareCoverage(origin(1), 0, 4);
+      expect(log.hasLost(origin(1), 1, 4), isFalse);
+      expect(log.gapOrigins('slow'), isEmpty);
+    });
+
+    test('the lost range and the lagging cursor are persisted', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
+      log.compact();
+      final reopened = GroupLog(groupDir(), const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      expect(reopened.hasLost(origin(1), 1, 4), isTrue);
+      expect(reopened.relayVector()[origin(1)], 0);
+    });
+
+    test('a client that holds the data by LAN moves past the lost range with its vector', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      log.checkOrPin('slow', 'ss');
+      pushRun(log, origin(1), 6, size: 100);
+      log.observeClientVector('slow', origin(1), 4);
+      expect(log.cursorOf('slow', origin(1)), 4);
+      expect(log.relayVector()[origin(1)], 6);
+    });
   });
 
-  test('dormant groups are detected and reclaimable (FR-110)', () {
-    final store = GroupLog(
-      Directory('${tempDir.path}/group2'),
-      const RelayConfig(dormantAfter: Duration(days: 30), reclaimAfter: Duration(days: 90)),
-    );
-    store.checkOrPin('m1', 'aa');
-    expect(store.isDormant, isFalse);
+  group('retention', () {
+    test('an envelope is deleted only after every active member passed it', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      log.checkOrPin('b', 'bb');
+      pushRun(log, origin(1), 2);
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.compact();
+      expect(log.readEnvelope(origin(1), 1), isNotNull);
 
-    store.store(origin(1), 1, frame(10));
-    store.recordCompletedSession();
-    expect(store.isDormant, isFalse);
+      log.acknowledge('b', origin(1), [1, 2]);
+      log.compact();
+      expect(log.readEnvelope(origin(1), 1), isNull);
+    });
 
-    store.backdateLastSessionForTest(const Duration(days: 95));
-    expect(store.isDormant, isTrue);
-    expect(store.isReclaimable, isTrue);
+    test('a dormant member does not hold the log and its cursor is behind a lost range', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      log.checkOrPin('gone', 'gg');
+      pushRun(log, origin(1), 2);
+      log.backdateLastSessionForTest(const Duration(days: 35));
+      log.recordCompletedSession('a'); // a is active again; gone is not
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.compact();
+      expect(log.readEnvelope(origin(1), 2), isNull);
+      expect(log.hasLost(origin(1), 1, 2), isTrue, reason: 'gone must not skip this silently when it returns');
+    });
 
-    store.sweep();
-    expect(store.loadEnvelopesAbove(origin(1), 0), isEmpty);
+    test('a completed session keeps the member active past 30 days of the pin', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 1);
+      log.backdateLastSessionForTest(const Duration(days: 29));
+      log.recordCompletedSession('a');
+      log.backdateLastSessionForTest(const Duration(days: 0));
+      expect(log.isDormant, isFalse);
+      // Reopen: the refreshed last-seen was persisted.
+      log.flushCursors();
+      final reopened = openLog();
+      expect(reopened.isDormant, isFalse);
+    });
+
+    test('pins of members unseen for the reclaim period are freed', () {
+      final log = openLog();
+      for (final id in ['a', 'b', 'c']) {
+        log.checkOrPin(id, id * 2);
+      }
+      expect(() => log.checkOrPin('d', 'dd'), throwsA(isA<MemberCapExceeded>()));
+      log.backdateLastSessionForTest(const Duration(days: 95));
+      expect(log.checkOrPin('d', 'dd'), isTrue);
+      expect(log.memberIds(), ['d']);
+    });
   });
 
-  test('completed session persists last-seen across restart', () {
-    final dir = Directory('${tempDir.path}/group3');
-    final first = GroupLog(dir, config);
-    first.recordCompletedSession();
-    final stamp = first.lastCompletedSession;
-    expect(stamp, isNotNull);
+  group('manifests', () {
+    OriginManifest manifest(OriginId o, int from, int to) => OriginManifest(
+          origin: o,
+          fromSeq: from,
+          toSeq: to,
+          hashes: [for (var i = from; i < to; i++) Uint8List(changeHashLength)],
+          sig: Uint8List(signatureLength),
+        );
 
-    final second = GroupLog(dir, config);
-    expect(second.lastCompletedSession, stamp);
+    Uint8List bytes(OriginManifest m) {
+      final w = ByteWriter();
+      m.writeTo(w);
+      return w.take();
+    }
+
+    test('are stored once per declared range and not double counted', () {
+      final log = openLog();
+      pushRun(log, origin(1), 3);
+      final wide = bytes(manifest(origin(1), 0, 3));
+      expect(log.storeManifest(origin(1), 0, 3, wide), isTrue);
+      expect(log.storeManifest(origin(1), 0, 3, wide), isFalse);
+      expect(log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2))), isTrue,
+          reason: 'a narrower range with the same start is a different key');
+      expect(log.manifestsCovering(origin(1), 3).map((m) => (m.from, m.to)), [(0, 3)]);
+      expect(log.manifestsCovering(origin(1), 2).length, 2);
+    });
+
+    test('are removed once no covered envelope is kept', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2)));
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.compact();
+      expect(log.manifestsCovering(origin(1), 1), isEmpty);
+    });
+
+    test('count toward the byte cap', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 300));
+      pushRun(log, origin(1), 2, size: 50);
+      log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2)));
+      log.storeManifest(origin(1), 0, 1, bytes(manifest(origin(1), 0, 1)));
+      expect(log.readEnvelope(origin(1), 1), isNull, reason: 'manifest bytes forced eviction');
+    });
   });
 
-  test('pins persist across a restart and refuse a different static (M1)', () {
-    final dir = Directory('${tempDir.path}/pins');
-    final first = GroupLog(dir, config);
-    expect(first.checkOrPin('A', 'aa'), isTrue);
-    expect(first.checkOrPin('A', 'bb'), isFalse);
+  group('sessions and files', () {
+    test('a completed session writes meta.json and a sweep marks the group dormant at 30 days', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      log.recordCompletedSession('a');
+      expect(File('${groupDir().path}/meta.json').readAsStringSync(), contains('last_completed_session'));
 
-    final second = GroupLog(dir, config);
-    expect(second.checkOrPin('A', 'bb'), isFalse);
-    expect(second.checkOrPin('A', 'aa'), isTrue);
+      log.backdateLastSessionForTest(const Duration(days: 35));
+      expect(log.isDormantNoted, isFalse);
+      log.sweep();
+      expect(log.isDormantNoted, isTrue);
+      expect(openLog().isDormantNoted, isTrue, reason: 'persisted in meta.json');
+    });
+
+    test('a group is reclaimed after 90 days idle and answers empty', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.backdateLastSessionForTest(const Duration(days: 95));
+      log.sweep();
+      expect(log.readEnvelope(origin(1), 1), isNull);
+      expect(log.relayVector(), isEmpty);
+    });
+
+    test('pins persist across a restart and refuse a different static key', () {
+      final log = openLog();
+      expect(log.checkOrPin('A', 'aa'), isTrue);
+      expect(log.checkOrPin('A', 'bb'), isFalse);
+      final reopened = openLog();
+      expect(reopened.checkOrPin('A', 'bb'), isFalse);
+      expect(reopened.checkOrPin('A', 'aa'), isTrue);
+    });
+
+    test('startup scan rebuilds the index and removes leftover temporary files', () {
+      final log = openLog();
+      pushRun(log, origin(1), 3);
+      final originDir = Directory(groupDir().listSync().whereType<Directory>().single.listSync().single.path);
+      File('${originDir.path}/00000000000000000009.env.tmp').writeAsBytesSync([1]);
+
+      final reopened = openLog();
+      expect(reopened.readEnvelope(origin(1), 2), isNotNull);
+      expect(reopened.topOf(origin(1)), 3);
+      expect(originDir.listSync().whereType<File>().where((f) => f.path.endsWith('.tmp')), isEmpty);
+    });
+
+    test('member ids are validated and bounded', () {
+      expect(GroupLog.isValidMemberId(''), isFalse);
+      expect(GroupLog.isValidMemberId('a\nb'), isFalse);
+      expect(GroupLog.isValidMemberId('x' * (GroupLog.maxMemberIdBytes + 1)), isFalse);
+      expect(GroupLog.isValidMemberId('valid-member'), isTrue);
+    });
   });
 
-  test('member ids validation and bounds (M7)', () {
-    expect(GroupLog.isValidMemberId(''), isFalse);
-    expect(GroupLog.isValidMemberId('a\nb'), isFalse);
-    expect(GroupLog.isValidMemberId('x' * (GroupLog.maxMemberIdBytes + 1)), isFalse);
-    expect(GroupLog.isValidMemberId('valid-member'), isTrue);
-  });
+  group('SeqSet', () {
+    test('merges adjacent ranges and reports the run from 1', () {
+      final set = SeqSet()
+        ..addRange(1, 3)
+        ..addRange(5, 6);
+      expect(set.contiguousFromOne, 3);
+      set.add(4);
+      expect(set.contiguousFromOne, 6);
+      expect(set.toJson(), [
+        [1, 6]
+      ]);
+    });
 
-  test('originSeq < 2^53 validation', () {
-    final store = newStore();
-    expect(() => store.store(origin(1), 9007199254740992, frame(10)), throwsA(isA<ArgumentError>()));
-    store.store(origin(1), 9007199254740991, frame(10));
-  });
+    test('removing from the middle splits a range', () {
+      final set = SeqSet()..addRange(1, 10);
+      set.removeRange(4, 6);
+      expect(set.toJson(), [
+        [1, 3],
+        [7, 10]
+      ]);
+      expect(set.intersects(4, 6), isFalse);
+      expect(set.intersects(6, 7), isTrue);
+    });
 
-  test('lagging cursor advertised when pinned member cursor below floor', () {
-    final store = newStore();
-    store.checkOrPin('m1', 'aa');
-    store.checkOrPin('m2', 'bb');
-    store.store(origin(1), 1, frame(10));
-    store.store(origin(1), 2, frame(10));
-    store.store(origin(1), 3, frame(10));
-
-    store.updateCursor('m1', origin(1), 0);
-    store.updateCursor('m2', origin(1), 3);
-
-    final vec = store.relayVector();
-    expect(vec[origin(1)], lessThanOrEqualTo(3));
+    test('round trips through JSON', () {
+      final set = SeqSet()
+        ..addRange(2, 4)
+        ..addRange(9, 9);
+      expect(SeqSet.fromJson(set.toJson()).toJson(), set.toJson());
+    });
   });
 }
