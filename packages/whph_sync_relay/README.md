@@ -2,7 +2,7 @@
 
 An optional, self-hosted store-and-forward relay for WHPH sync. The sync
 engine stays LAN-first and works fully without this relay (FR-070); the relay
-exists for device pairs that are never online together.
+exports for device pairs that are never online together.
 
 The relay cannot read your data: it forwards and stores envelope frames it
 cannot decrypt. It does see sync metadata (table names, row ids, member ids,
@@ -36,7 +36,7 @@ sizes, timing) — the full enumeration is in the app repo's
 4. Start it:
 
    ```sh
-   ./whph-sync-relay --port 8787 --state-dir ./relay-state \
+   ./whph_sync_relay --port 8787 --state-dir ./relay-state \
      --static-key-file /path/to/key.key --token-file tokens.txt
    ```
 
@@ -63,9 +63,9 @@ whph-relay://<host>:<port>/<token-hex>#<relay-fingerprint-hex>
 
 `<state-dir>/<token-prefix>/`:
 
-- `mailbox/<member-id>/<origin>-<from>-<to+1>.env` — opaque envelope frames,
-  deleted after the receiving member acks the session that delivered them
-  (at-least-once; re-delivery is harmless).
+- `log/<origin-hex>/<seq>.env` — opaque envelope frames stored once per group log,
+  served above each member's cursor (excluding self-authored envelopes).
+- `members.json` — member static pins and cursors per origin.
 - `meta.json` — last completed session and dormancy flags (ids and counts
   only).
 
@@ -75,32 +75,27 @@ cursors on the next session; only delivery latency is affected.
 ## Limits and tuning
 
 Defaults (override in `RelayConfig` when embedding): frame ≤ 8 MiB, value
-≤ 2 MiB, batch ≤ 1 000 changes (same as a LAN peer), mailbox 256 MiB with
-oldest-first eviction, 32 mailboxes per token, dormant group marked after
+≤ 2 MiB, batch ≤ 1 000 changes (same as a LAN peer), log bytes limit 256 MiB with
+oldest-first eviction, 32 members per token, dormant group marked after
 30 days, storage reclaimed after 90 days.
 
 ## Operational notes
 
-- The relay learns a group's members from the devices that have connected:
-  it stores each pushed change for every member that already has a mailbox
-  (never back to the pusher or the author). A device that connects for the
-  first time starts with an empty mailbox and receives changes pushed after
-  that point; earlier history reaches it from a direct LAN session.
+- The relay stores each pushed change once in the shared group log per origin.
+  Members receive changes above their cursor; self-authored changes are skipped for
+  delivery while advancing the author's cursor.
 - The state directory is created owner-only (mode 0700); the relay refuses to
-  start if the mode cannot be set. Member-to-key pins live in `pins.json`
+  start if the mode cannot be set. Member-to-key pins and cursors live in `members.json`
   there, so a restart does not let another device take over a member id.
 - Each connection is closed after 15 minutes, after 128 MiB or 20 000
   envelopes pushed, and when a message exceeds the 64 KiB Noise message size.
-  Running behind a reverse proxy is optional; if you do, keep its idle and
-  body limits at least this generous.
 - Log lines (stderr) carry reason categories and counts only: refusals
   (`auth-failed`, `pin-mismatch`, `mailbox-cap`, ...), session outcomes and
   eviction counts. Tokens, keys and envelope content are never logged.
-
 - After a group-key rotation, a member that only ever reaches the group
   through the relay needs one direct LAN session (or re-pairing) to receive
   the new epoch keys — key material never travels through the relay
-  (FR-104a/FR-123 in the spec). The app surfaces this as a status.
+  (FR-104a/FR-123 in the spec).
 - The relay is honest-but-untrusted: a compromised relay can drop data while
   reporting success. The remedy is a LAN-direct session or re-pairing
   (FR-122 residual risk).

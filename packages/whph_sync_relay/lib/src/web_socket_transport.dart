@@ -104,10 +104,16 @@ final class RelayWebSocketTransport implements ISyncTransport {
   final Queue<Uint8List> _inbox = Queue();
   final Queue<Completer<Uint8List>> _waiting = Queue();
   late final StreamSubscription<Uint8List> _subscription;
-  Uint8List _buffer = Uint8List(0);
+
+  // Linear reassembly buffer (no per-TCP-chunk full copy)
+  Uint8List _buffer = Uint8List(4096);
+  int _bufferLength = 0;
+  int _bufferOffset = 0;
+
   BytesBuilder? _fragments;
   bool _closed = false;
   bool _paused = false;
+  bool _pongPending = false;
   int _messagesReceived = 0;
   Timer? _timeout;
   Timer? _deadline;
@@ -115,12 +121,21 @@ final class RelayWebSocketTransport implements ISyncTransport {
   @override
   bool get isClosed => _closed;
 
+  /// Transitions timeout from upgrade/handshake deadline to normal idle timeout
+  /// once admission (token check done) is complete.
+  void acknowledgeAdmission() {
+    if (_closed) return;
+    _armTimeout(idleFrameTimeout);
+  }
+
   @override
   Future<void> send(Uint8List frame) async {
     if (_closed) throw const TransportClosedException();
     try {
       _socket.add(_encodeFrame(_opBinary, frame));
+      await _socket.flush();
     } on Object {
+      _closeNow(code: _closeNormal);
       throw const TransportClosedException();
     }
   }
@@ -149,12 +164,29 @@ final class RelayWebSocketTransport implements ISyncTransport {
 
   void _onData(Uint8List chunk) {
     if (_closed) return;
-    _buffer = _buffer.isEmpty ? chunk : Uint8List.fromList([..._buffer, ...chunk]);
+    final unconsumed = _bufferLength - _bufferOffset;
+    if (_bufferOffset > 0 && _bufferOffset > _buffer.length ~/ 2) {
+      _buffer.setRange(0, unconsumed, _buffer, _bufferOffset);
+      _bufferOffset = 0;
+      _bufferLength = unconsumed;
+    }
+    if (_bufferLength + chunk.length > _buffer.length) {
+      final newCapacity = (_buffer.length * 2 > _bufferLength + chunk.length)
+          ? _buffer.length * 2
+          : _bufferLength + chunk.length + 4096;
+      final newBuffer = Uint8List(newCapacity);
+      newBuffer.setRange(0, unconsumed, _buffer, _bufferOffset);
+      _buffer = newBuffer;
+      _bufferOffset = 0;
+      _bufferLength = unconsumed;
+    }
+    _buffer.setRange(_bufferLength, _bufferLength + chunk.length, chunk);
+    _bufferLength += chunk.length;
     _parse();
   }
 
   void _parse() {
-    while (!_closed && _buffer.length >= 2) {
+    while (!_closed && (_bufferLength - _bufferOffset) >= 2) {
       if (_inbox.length >= maxQueuedFrames) {
         _paused = true;
         _subscription.pause();
@@ -165,9 +197,13 @@ final class RelayWebSocketTransport implements ISyncTransport {
       final (frame, consumed) = header;
       final payload = Uint8List(frame.length);
       for (var i = 0; i < frame.length; i++) {
-        payload[i] = _buffer[frame.payloadOffset + i] ^ _buffer[frame.maskOffset + (i & 3)];
+        payload[i] = _buffer[_bufferOffset + frame.payloadOffset + i] ^ _buffer[_bufferOffset + frame.maskOffset + (i & 3)];
       }
-      _buffer = Uint8List.sublistView(_buffer, consumed);
+      _bufferOffset += consumed;
+      if (_bufferOffset == _bufferLength) {
+        _bufferOffset = 0;
+        _bufferLength = 0;
+      }
       _onFrame(frame.fin, frame.opcode, payload);
     }
   }
@@ -175,8 +211,9 @@ final class RelayWebSocketTransport implements ISyncTransport {
   /// Parses one complete frame header from the buffer, or null when more
   /// bytes are needed. Violations close the connection and return null.
   (_FrameHeader, int)? _readHeader() {
-    final first = _buffer[0];
-    final second = _buffer[1];
+    final unconsumed = _bufferLength - _bufferOffset;
+    final first = _buffer[_bufferOffset];
+    final second = _buffer[_bufferOffset + 1];
     final fin = first & 0x80 != 0;
     final opcode = first & 0x0F;
     final masked = second & 0x80 != 0;
@@ -186,21 +223,23 @@ final class RelayWebSocketTransport implements ISyncTransport {
     // protocol errors (RFC 6455 section 5).
     if (first & 0x70 != 0 || !masked) return _fail(_closeProtocolError);
     if (length == 126) {
-      if (_buffer.length < 4) return null;
-      length = (_buffer[2] << 8) | _buffer[3];
+      if (unconsumed < 4) return null;
+      length = (_buffer[_bufferOffset + 2] << 8) | _buffer[_bufferOffset + 3];
+      if (length < 126) return _fail(_closeProtocolError); // Reject non-minimal length encodings
       offset = 4;
     } else if (length == 127) {
-      if (_buffer.length < 10) return null;
-      final data = ByteData.sublistView(_buffer);
+      if (unconsumed < 10) return null;
+      final data = ByteData.sublistView(_buffer, _bufferOffset, _bufferOffset + 10);
       if (data.getUint32(2) != 0) return _fail(_closeTooBig);
       length = data.getUint32(6);
+      if (length <= 0xFFFF) return _fail(_closeProtocolError); // Reject non-minimal length encodings
       offset = 10;
     }
     if (length > maxMessageBytes) return _fail(_closeTooBig);
     final isControl = opcode >= _opClose;
     if (isControl && (!fin || length > _maxControlPayload)) return _fail(_closeProtocolError);
     final end = offset + 4 + length;
-    if (_buffer.length < end) return null;
+    if (unconsumed < end) return null;
     return (_FrameHeader(fin, opcode, length, offset + 4, offset), end);
   }
 
@@ -257,9 +296,20 @@ final class RelayWebSocketTransport implements ISyncTransport {
   // --- outbound --------------------------------------------------------------
 
   void _writeControl(int opcode, Uint8List payload) {
+    if (opcode == _opPong) {
+      if (_pongPending) return;
+      _pongPending = true;
+    }
     try {
       _socket.add(_encodeFrame(opcode, payload));
+      unawaited(_socket.flush().then((_) {
+        if (opcode == _opPong) _pongPending = false;
+      }).catchError((_) {
+        if (opcode == _opPong) _pongPending = false;
+        _closeNow(code: _closeNormal);
+      }));
     } on Object {
+      if (opcode == _opPong) _pongPending = false;
       _closeNow(code: _closeNormal);
     }
   }
@@ -290,6 +340,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _timeout?.cancel();
     _deadline?.cancel();
     _failWaiters();
+    _socket.destroy();
   }
 
   void _closeNow({required int code}) {
@@ -300,11 +351,11 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _failWaiters();
     try {
       _socket.add(_encodeFrame(_opClose, Uint8List.fromList([code >> 8, code & 0xFF])));
+      unawaited(_socket.flush().catchError((_) {}).then((_) => _socket.destroy()));
     } on Object {
-      // The peer is already gone.
+      _socket.destroy();
     }
     unawaited(_subscription.cancel());
-    _socket.destroy();
   }
 
   void _failWaiters() {

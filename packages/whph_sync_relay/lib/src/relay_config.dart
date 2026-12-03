@@ -13,9 +13,9 @@ final class RelayConfig {
     this.minSecondsBetweenHandshakesPerSource = 10,
     this.firstFrameTimeout = const Duration(seconds: 10),
     this.idleFrameTimeout = const Duration(seconds: 90),
-    this.mailboxBytesLimit = 256 * 1024 * 1024,
-    this.mailboxCountLimit = 32,
-    this.idleMailboxReclaimAfter = const Duration(days: 7),
+    this.logBytesLimit = 256 * 1024 * 1024,
+    this.memberCountLimit = 32,
+    this.cursorFlushEvery = 50,
     this.dormantAfter = const Duration(days: 30),
     this.reclaimAfter = const Duration(days: 90),
     this.sessionDeadline = const Duration(minutes: 15),
@@ -39,15 +39,15 @@ final class RelayConfig {
   /// Close when no frame arrives for this long while a session is open.
   final Duration idleFrameTimeout;
 
-  /// Per-mailbox byte bound with oldest-first eviction (FR-107).
-  final int mailboxBytesLimit;
+  /// Per-group log byte bound with oldest-first eviction (FR-107).
+  final int logBytesLimit;
 
-  /// Mailboxes allowed per group token (FR-107; default covers a personal
+  /// Members allowed per group token (FR-107; default covers a personal
   /// device fleet with slack).
-  final int mailboxCountLimit;
+  final int memberCountLimit;
 
-  /// Reclaim a mailbox that was created but never delivered to.
-  final Duration idleMailboxReclaimAfter;
+  /// Persist cursors after this many acks.
+  final int cursorFlushEvery;
 
   /// Mark a group dormant after this long without a completed session
   /// (FR-110).
