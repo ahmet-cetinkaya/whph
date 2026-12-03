@@ -11,7 +11,7 @@ sizes, timing) — the full enumeration is in the app repo's
 
 ## Docker Setup
 
-1. Place your static key in `static.key` and group tokens in `tokens.txt`, next to `docker-compose.yml`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `chown 10001 static.key tokens.txt && chmod 0600 static.key tokens.txt`.
+1. Place your static key in `static.key` and group tokens in `tokens.txt`, next to `docker-compose.yml`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `sudo chown 10001 static.key tokens.txt && chmod 0600 static.key tokens.txt`. A file owned by another user fails with `Permission denied` when the relay opens it.
 2. Run via Docker Compose:
    ```sh
    docker compose up -d
