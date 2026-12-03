@@ -606,7 +606,10 @@ class SyncMembershipService {
 
   Future<MembershipView> _refresh() async {
     final changed = await membership.rebuild(await _projectSecurityCells());
-    if (changed) await _persistKeyFile();
+    final dropsRelay = membership.removed && _relay != null;
+    // The token belongs to the group this device was removed from; it must not stay in the key file.
+    if (dropsRelay) _relay = null;
+    if (changed || dropsRelay) await _persistKeyFile();
     return _viewOf();
   }
 
