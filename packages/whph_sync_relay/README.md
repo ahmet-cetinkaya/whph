@@ -9,6 +9,16 @@ cannot decrypt. It does see sync metadata (table names, row ids, member ids,
 sizes, timing) — the full enumeration is in the app repo's
 `.agents/changes/0002-self-hosted-sync-relay/spec.md` (FR-120).
 
+## Docker Setup
+
+1. Place your static key in `static.key` and group tokens in `tokens.txt`, next to `docker-compose.yml`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `sudo chown 10001 static.key tokens.txt && chmod 0600 static.key tokens.txt`. A file owned by another user fails with `Permission denied` when the relay opens it.
+2. Run via Docker Compose:
+   ```sh
+   docker compose up -d
+   ```
+
+Pre-built Docker images are published automatically to `ghcr.io/ahmet-cetinkaya/whph-sync-relay` on release tags.
+
 ## Setup (five minutes, no Docker, no TLS certificate)
 
 1. Get the binary (build once with the Dart SDK that matches the repo):

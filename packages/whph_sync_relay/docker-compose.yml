@@ -1,0 +1,33 @@
+services:
+  relay:
+    build:
+      context: ../..
+      dockerfile: packages/whph_sync_relay/Dockerfile
+    image: ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest
+    container_name: whph-sync-relay
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - relay-state:/data/relay-state
+    secrets:
+      - static_key
+      - tokens_txt
+    command:
+      - "--port"
+      - "8787"
+      - "--state-dir"
+      - "/data/relay-state"
+      - "--token-file"
+      - "/run/secrets/tokens_txt"
+      - "--static-key-file"
+      - "/run/secrets/static_key"
+
+volumes:
+  relay-state:
+
+secrets:
+  static_key:
+    file: ./static.key
+  tokens_txt:
+    file: ./tokens.txt
