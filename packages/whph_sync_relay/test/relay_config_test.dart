@@ -118,6 +118,28 @@ void main() {
     expect(output, contains('listening on port'));
   });
 
+  test('an unreadable key or token file is a one-line error with exit 77', () async {
+    if (Platform.isWindows) return;
+    final keyFile = File('${tempDir.path}/unreadable.key')..writeAsStringSync(staticKeyHex);
+    final tokenFile = File('${tempDir.path}/tokens.txt')..writeAsStringSync('$tokenHex1\n');
+    ProcessResult run() =>
+        Process.runSync('dart', ['bin/relay.dart', '--static-key-file', keyFile.path, '--token-file', tokenFile.path],
+            workingDirectory: Directory.current.path);
+
+    Process.runSync('chmod', ['0000', keyFile.path]);
+    var result = run();
+    expect(result.exitCode, 77);
+    expect(result.stderr, contains('cannot read static key file'));
+    expect(result.stderr, isNot(contains('#0')), reason: 'no stack trace');
+
+    Process.runSync('chmod', ['0600', keyFile.path]);
+    Process.runSync('chmod', ['0000', tokenFile.path]);
+    result = run();
+    expect(result.exitCode, 77);
+    expect(result.stderr, contains('cannot read token file'));
+    expect(result.stderr, isNot(contains('#0')), reason: 'no stack trace');
+  });
+
   test('invalid static key never leaks key characters in stderr', () async {
     const badKey = 'zz00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff';
     final keyFile = File('${tempDir.path}/bad.key');

@@ -59,7 +59,13 @@ Future<void> main(List<String> args) async {
         return;
       }
     }
-    staticKeyHex = file.readAsStringSync().trim();
+    try {
+      staticKeyHex = file.readAsStringSync().trim();
+    } on FileSystemException catch (e) {
+      stderr.writeln('security error: cannot read static key file $staticKeyFile: ${e.osError?.message ?? e.message}');
+      exitCode = 77;
+      return;
+    }
     sourceDesc = 'static key file $staticKeyFile';
   }
 
@@ -99,7 +105,14 @@ Future<void> main(List<String> args) async {
   }
 
   final tokens = <String>{};
-  final lines = tokenFileObj.readAsLinesSync();
+  final List<String> lines;
+  try {
+    lines = tokenFileObj.readAsLinesSync();
+  } on FileSystemException catch (e) {
+    stderr.writeln('security error: cannot read token file $tokenFile: ${e.osError?.message ?? e.message}');
+    exitCode = 77;
+    return;
+  }
   for (var lineNum = 1; lineNum <= lines.length; lineNum++) {
     final line = lines[lineNum - 1].trim();
     if (line.isEmpty || line.startsWith('#')) continue;
