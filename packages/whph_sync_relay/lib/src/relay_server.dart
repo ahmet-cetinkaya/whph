@@ -318,6 +318,7 @@ final class RelaySession {
 
   bool _vectorReceived = false;
   bool _vectorExchangeCompleted = false;
+  bool _endMarkerSent = false;
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
@@ -348,8 +349,8 @@ final class RelaySession {
       while (true) {
         final message = await channel.receive();
         switch (message) {
-          case OriginRegistry():
-            break;
+          case OriginRegistry(:final entries):
+            store.addRegistrations(entries);
           case VectorExchange(:final vector):
             if (_vectorReceived) throw const MalformedMessageException('second VectorExchange');
             _vectorReceived = true;
@@ -360,6 +361,9 @@ final class RelaySession {
           case ChangeBatchMessage():
             if (!_vectorReceived) throw const MalformedMessageException('batch before vector');
             _storeBatch(message);
+            // The ack confirms the relay stored the batch; the client's window
+            // and its end marker wait for it.
+            await channel.send(BatchAck(message.batchId));
           case BatchAck(:final batchId):
             await _onAck(batchId);
           default:
@@ -384,6 +388,8 @@ final class RelaySession {
     for (final entry in clientVector.entries) {
       store.observeClientVector(memberId, entry.key, entry.value);
     }
+    // A client in relay mode waits for one registry message before the vector.
+    await channel.send(OriginRegistry(store.registrations));
     await channel.send(VectorExchange(vector: store.relayVector(), refetch: const [], heldEpochs: const []));
     final gap = store.gapFor(memberId);
     if (gap.isNotEmpty) {
@@ -392,7 +398,7 @@ final class RelaySession {
       }));
     }
     _generation = store.generationOf(memberId);
-    _pending = store.pendingFor(memberId).iterator;
+    _pending = store.pendingFor(memberId, upTo: store.tops()).iterator;
     _vectorExchangeCompleted = true;
     await _sendNextBatch();
   }
@@ -422,7 +428,10 @@ final class RelaySession {
   Future<void> _sendNextBatch() async {
     while (_inFlight == null) {
       final batch = _buildBatch();
-      if (batch == null) return;
+      if (batch == null) {
+        await _sendEndMarker();
+        return;
+      }
       if (batch.message == null) {
         _acknowledge(batch.items);
         continue;
@@ -430,6 +439,14 @@ final class RelaySession {
       _inFlight = batch;
       await channel.send(batch.message!);
     }
+  }
+
+  /// Tells the member nothing more follows: one empty batch, like a LAN peer's
+  /// end marker. Sent once, after the last batch was acknowledged.
+  Future<void> _sendEndMarker() async {
+    if (_endMarkerSent) return;
+    _endMarkerSent = true;
+    await channel.send(ChangeBatchMessage(batchId: _nextBatchId++, ranges: const {}));
   }
 
   _InFlightBatch? _buildBatch() {

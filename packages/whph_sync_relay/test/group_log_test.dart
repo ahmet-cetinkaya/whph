@@ -39,6 +39,20 @@ void main() {
           if (origin == o) seq,
       ];
 
+  group('pending snapshot', () {
+    test('pendingFor with a snapshot ignores seqs and origins that arrive after it', () {
+      final log = openLog();
+      pushRun(log, origin(1), 2);
+      final snapshot = log.tops();
+      pushRun(log, origin(2), 1);
+      log.store(origin(1), 3, frame(10));
+      log.declareCoverage(origin(1), 2, 3, present: [3]);
+
+      expect([for (final (o, s) in log.pendingFor('a', upTo: snapshot)) (o, s)], [(origin(1), 1), (origin(1), 2)]);
+      expect(log.pendingFor('a').length, 4);
+    });
+  });
+
   group('storing', () {
     test('a second write of the same seq is ignored and counted once', () {
       final log = openLog();

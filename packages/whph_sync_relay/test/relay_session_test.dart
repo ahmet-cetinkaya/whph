@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:test/test.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
+
+import 'support_client.dart';
 
 /// End-to-end relay-session tests over in-memory transports: the exact flow
 /// PR-2's client will drive (token beside `Hello`, registry, vector, batch,
@@ -82,6 +85,60 @@ void main() {
         ciphertext: List.filled(64, 9),
       );
 
+  test('the relay acks every pushed batch and sends one empty end marker when it is done', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    final origin = OriginId(Uint8List.fromList(List.filled(16, 2)));
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    // Nothing to serve: the end marker comes right after the vector.
+    final marker = await channel.receive() as ChangeBatchMessage;
+    expect(marker.ranges, isEmpty);
+    expect(marker.envelopes, isEmpty);
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 1)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'A')],
+    ));
+    expect(await channel.receive(), isA<BatchAck>().having((a) => a.batchId, 'batchId', 0));
+    await channel.send(ChangeBatchMessage(batchId: 1, ranges: const {}));
+    expect(await channel.receive(), isA<BatchAck>().having((a) => a.batchId, 'batchId', 1));
+    await channel.send(BatchAck(marker.batchId));
+    await expectLater(channel.receive().timeout(const Duration(milliseconds: 200)), throwsA(isA<TimeoutException>()),
+        reason: 'no second end marker');
+  });
+
+  test('registrations pushed by one member reach the next one before the vector', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final registration = OriginRegistration(
+      origin: OriginId(Uint8List.fromList(List.filled(16, 7))),
+      memberPub: List.filled(32, 4),
+      createdHlc: Hlc.pack(1000, 1),
+      sig: List.filled(64, 5),
+    );
+    final (channelA, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channelA.receive(), isA<HelloAck>());
+    await channelA.send(OriginRegistry([registration, registration]));
+    await channelA.send(VectorExchange(vector: {}));
+    await receiveVector(channelA);
+    expect(store.registrations, hasLength(1), reason: 'a duplicate is kept once');
+
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+    expect(await channelB.receive(), isA<HelloAck>());
+    await channelB.send(OriginRegistry(const []));
+    await channelB.send(VectorExchange(vector: {}));
+    final registry = await channelB.receive() as OriginRegistry;
+    expect(registry.entries.single.origin, registration.origin);
+    expect(GroupLog(Directory('${tempDir.path}/g'), const RelayConfig()).registrations, hasLength(1),
+        reason: 'survives a restart');
+  });
+
   test('a manifest that spans several batches is kept when one batch carries a covered envelope', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
@@ -90,7 +147,7 @@ void main() {
     expect(await channel.receive(), isA<HelloAck>());
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: {}));
-    expect(await channel.receive(), isA<VectorExchange>());
+    await receiveVector(channel);
     await channel.send(ChangeBatchMessage(
       batchId: 0,
       ranges: {
@@ -121,7 +178,7 @@ void main() {
     expect(await channelA.receive(), isA<HelloAck>());
     await channelA.send(OriginRegistry(const []));
     await channelA.send(VectorExchange(vector: {}));
-    expect(await channelA.receive(), isA<VectorExchange>());
+    await receiveVector(channelA);
     await channelA.send(ChangeBatchMessage(
       batchId: 0,
       ranges: {
@@ -138,7 +195,7 @@ void main() {
     expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
     await channelB.send(VectorExchange(vector: {}));
-    expect(await channelB.receive(), isA<VectorExchange>());
+    await receiveVector(channelB);
     final batch = await channelB.receive() as ChangeBatchMessage;
     expect(batch.envelopes.map((e) => e.originSeq), [1]);
     expect(batch.ranges[origin], [SeqRange(0, 1)]);
@@ -151,7 +208,7 @@ void main() {
     expect(await channelA2.receive(), isA<HelloAck>());
     await channelA2.send(OriginRegistry(const []));
     await channelA2.send(VectorExchange(vector: {}));
-    final vec = await channelA2.receive() as VectorExchange;
+    final vec = await receiveVector(channelA2);
     expect(vec.vector[origin], 1, reason: 'relay vector reports top');
   });
 
@@ -166,7 +223,7 @@ void main() {
     expect(await channelA.receive(), isA<HelloAck>());
     await channelA.send(OriginRegistry(const []));
     await channelA.send(VectorExchange(vector: {}));
-    expect(await channelA.receive(), isA<VectorExchange>());
+    await receiveVector(channelA);
     await channelA.send(ChangeBatchMessage(
       batchId: 0,
       ranges: {
@@ -204,7 +261,7 @@ void main() {
     expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
     await channelB.send(VectorExchange(vector: {}));
-    expect(await channelB.receive(), isA<VectorExchange>());
+    await receiveVector(channelB);
     var received = 0;
     var batches = 0;
     while (received < 5) {
@@ -228,7 +285,7 @@ void main() {
     expect(await channelB.receive(), isA<HelloAck>());
     await channelB.send(OriginRegistry(const []));
     await channelB.send(VectorExchange(vector: {}));
-    expect(await channelB.receive(), isA<VectorExchange>());
+    await receiveVector(channelB);
     final batch = await channelB.receive() as ChangeBatchMessage;
     expect(batch.envelopes.map((e) => e.originSeq), [2]);
     expect(store.heldSeqs(origin), [2]);
@@ -242,8 +299,7 @@ void main() {
     expect(answer, isA<HelloAck>());
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: {}));
-    final served = await channel.receive();
-    expect(served, isA<VectorExchange>());
+    await receiveVector(channel);
     final errorExpect = expectLater(sessionRun, throwsA(isA<MalformedMessageException>()));
     await channel.send(KeyHandover([
       EpochKeyGrant(epoch: EpochId(2, 'creator'), key: List.filled(32, 5)),

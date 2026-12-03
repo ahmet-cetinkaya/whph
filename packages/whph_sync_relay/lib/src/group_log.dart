@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:whph_sync_core/whph_sync_core.dart';
@@ -31,6 +32,7 @@ final class GroupLog {
     _loadMeta();
     _loadMembers();
     _loadIndex();
+    _loadRegistrations();
     _scanLog();
   }
 
@@ -40,6 +42,7 @@ final class GroupLog {
   static const _metaFileName = 'meta.json';
   static const _membersFileName = 'members.json';
   static const _indexFileName = 'index.json';
+  static const _registrationsFileName = 'registrations.json';
   static const _logDirName = 'log';
   static const _envelopeSuffix = '.env';
   static const _manifestSuffix = '.mf';
@@ -56,6 +59,10 @@ final class GroupLog {
   /// Seqs stay below 2^53 so they survive a JSON round trip.
   static const maxSeq = 9007199254740991;
 
+  /// Origin registrations one group keeps and passes on. They are signed by
+  /// the members, so the relay stores them without verifying them.
+  static const maxRegistrations = 4096;
+
   /// Most gap ranges one `RelayGap` message reports.
   static const maxGapRanges = 1024;
 
@@ -65,6 +72,7 @@ final class GroupLog {
 
   Map<String, _Member> _members = {};
   final Map<OriginId, _OriginState> _origins = {};
+  final Map<String, OriginRegistration> _registrations = {};
   int _totalBytes = 0;
   int _insertionCounter = 0;
   int _acksSinceFlush = 0;
@@ -262,11 +270,18 @@ final class GroupLog {
     return vector;
   }
 
+  /// The relay's top per origin now. A session takes this snapshot with its
+  /// vector exchange so envelopes the member pushes afterwards are not served
+  /// back to it.
+  Map<OriginId, int> tops() => {for (final origin in _origins.keys) origin: topOf(origin)};
+
   /// Seqs above the member's delivery position that the relay can serve now,
-  /// ascending: stored and inside contiguous coverage.
-  Iterable<(OriginId, int)> pendingFor(String memberId) sync* {
+  /// ascending: stored and inside contiguous coverage. With [upTo], only
+  /// origins in it and seqs up to its value.
+  Iterable<(OriginId, int)> pendingFor(String memberId, {Map<OriginId, int>? upTo}) sync* {
     for (final origin in _origins.keys.toList()) {
-      final top = topOf(origin);
+      if (upTo != null && !upTo.containsKey(origin)) continue;
+      final top = upTo == null ? topOf(origin) : math.min(topOf(origin), upTo[origin]!);
       final cursor = deliveredOf(memberId, origin);
       final seqs = _origins[origin]?.seqs.where((s) => s > cursor && s <= top).toList() ?? const <int>[];
       for (final seq in seqs) {
@@ -695,6 +710,52 @@ final class GroupLog {
     }
   }
 
+  /// The registrations the group's members pushed, in arrival order.
+  List<OriginRegistration> get registrations => List.unmodifiable(_registrations.values);
+
+  /// Keeps registrations not seen before (first write wins per origin and
+  /// member key) while the cap has room. Returns how many were added.
+  int addRegistrations(Iterable<OriginRegistration> entries) {
+    var added = 0;
+    for (final entry in entries) {
+      if (_registrations.length >= maxRegistrations) break;
+      if (_registrations.putIfAbsent('${_hex(entry.origin)}:${_hexOf(entry.memberPub)}', () => entry) == entry) {
+        added++;
+      }
+    }
+    if (added > 0) _writeRegistrations();
+    return added;
+  }
+
+  void _loadRegistrations() {
+    final file = File('${directory.path}/$_registrationsFileName');
+    if (!file.existsSync()) return;
+    try {
+      for (final item in jsonDecode(file.readAsStringSync()) as List<Object?>) {
+        final map = item as Map<String, Object?>;
+        final entry = OriginRegistration(
+          origin: OriginId(_bytesOf(map['o'] as String)),
+          memberPub: _bytesOf(map['p'] as String),
+          createdHlc: map['h'] as int,
+          sig: _bytesOf(map['s'] as String),
+        );
+        _registrations['${_hex(entry.origin)}:${_hexOf(entry.memberPub)}'] = entry;
+      }
+    } on Object {
+      throw StateError('registrations.json in ${directory.path} is unreadable');
+    }
+  }
+
+  void _writeRegistrations() {
+    _writeAtomic(
+      File('${directory.path}/$_registrationsFileName'),
+      utf8.encode(jsonEncode([
+        for (final e in _registrations.values)
+          {'o': _hex(e.origin), 'p': _hexOf(e.memberPub), 'h': e.createdHlc, 's': _hexOf(e.sig)},
+      ])),
+    );
+  }
+
   void _writeIndexIfDirty() {
     if (!_indexDirty) return;
     _indexDirty = false;
@@ -785,6 +846,11 @@ final class GroupLog {
     temp.writeAsBytesSync(bytes, flush: true);
     temp.renameSync(target.path);
   }
+
+  static String _hexOf(List<int> bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+
+  static Uint8List _bytesOf(String hex) =>
+      Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
   static String _seqName(int seq) => seq.toRadixString(10).padLeft(_seqNameWidth, '0');
 

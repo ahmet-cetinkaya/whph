@@ -65,3 +65,11 @@ final class ClientWebSocketTransport implements ISyncTransport {
     _waiting.clear();
   }
 }
+
+/// The relay's answer to the client's vector exchange: its registry message,
+/// then its vector.
+Future<VectorExchange> receiveVector(SecureChannel channel) async {
+  final registry = await channel.receive();
+  if (registry is! OriginRegistry) throw StateError('expected OriginRegistry, got ${registry.runtimeType}');
+  return await channel.receive() as VectorExchange;
+}

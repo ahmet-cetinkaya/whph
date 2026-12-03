@@ -66,7 +66,7 @@ void main() {
   Future<void> sendRegistryAndVector(SecureChannel channel, {Map<OriginId, int>? vector}) async {
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: vector ?? {}));
-    expect(await channel.receive(), isA<VectorExchange>());
+    await receiveVector(channel);
   }
 
   ChangeEnvelope envelope(OriginId origin, int seq, String node) => ChangeEnvelope(
@@ -106,7 +106,7 @@ void main() {
     final channelB = await connect('B');
     await channelB.send(OriginRegistry(const []));
     await channelB.send(VectorExchange(vector: {}));
-    expect(await channelB.receive(), isA<VectorExchange>());
+    await receiveVector(channelB);
     final batch = await channelB.receive() as ChangeBatchMessage;
     expect(batch.envelopes.single.originSeq, 1);
     expect(batch.envelopes.single.node, 'A');
@@ -118,7 +118,7 @@ void main() {
     final channelA2 = await connect('A');
     await channelA2.send(OriginRegistry(const []));
     await channelA2.send(VectorExchange(vector: {}));
-    final vector = await channelA2.receive() as VectorExchange;
+    final vector = await receiveVector(channelA2);
     expect(vector.vector[origin], 1, reason: 'relay vector reports top');
     await channelA2.close();
   });
@@ -228,7 +228,7 @@ void main() {
     final channel = await connect(member);
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: vector ?? {}));
-    final relayVector = (await channel.receive() as VectorExchange).vector;
+    final relayVector = (await receiveVector(channel)).vector;
     final received = await drain(channel);
     await channel.close();
     await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -309,7 +309,7 @@ void main() {
     final channel = await connect(member);
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: {}));
-    final relayVector = (await channel.receive() as VectorExchange).vector;
+    final relayVector = (await receiveVector(channel)).vector;
     await drain(channel);
     final from = relayVector[origin] ?? 0;
     final pushed = head - from;
@@ -334,7 +334,7 @@ void main() {
     final channel = await connect('slow');
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: {}));
-    expect(await channel.receive(), isA<VectorExchange>());
+    await receiveVector(channel);
     final gap = await channel.receive() as RelayGap;
     expect(gap.lost[origin], [SeqRange(0, 4)]);
     final received = await drain(channel);
@@ -359,7 +359,7 @@ void main() {
     final channel = await connect('slow');
     await channel.send(OriginRegistry(const []));
     await channel.send(VectorExchange(vector: {origin: 6}));
-    expect(await channel.receive(), isA<VectorExchange>());
+    await receiveVector(channel);
     expect(await drain(channel), isEmpty);
     await channel.close();
     await Future<void>.delayed(const Duration(milliseconds: 100));
