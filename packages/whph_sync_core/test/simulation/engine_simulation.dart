@@ -157,7 +157,7 @@ final class _DirectoryState {
   final InMemorySyncLedger ledger;
 }
 
-/// Efe ruling (stranded-revoked), pure core: the revoked identities whose
+/// stranded-revoked rule, pure core: the revoked identities whose
 /// EVERY holder (author) is inside [excluded]. Records map revoked-pub-hex
 /// to the set of holding device names.
 Set<String> strandedRevokedPubs({
@@ -176,7 +176,7 @@ Set<String> strandedRevokedPubs({
   return out;
 }
 
-/// Efe ruling (stale-restore), pure decision core: partition [names] into
+/// stale-restore rule, pure decision core: partition [names] into
 /// clusters of mutual non-auth-failure ([pairAuthFail], normalized keys
 /// "a|b"), and exclude exactly the clusters whose EVERY member is stale,
 /// whose members all failed auth (K consecutive [authFailRounds], no
@@ -252,7 +252,7 @@ final class _Dev {
   int partition = 0;
   int faultSessions = 0;
 
-  /// Efe ruling (stale restore): the device restored a snapshot whose member
+  /// stale restore rule: the device restored a snapshot whose member
   /// set lacked an identity current at restore time. Set causally at op time;
   /// the endgame evidence check decides the oracle exclusion.
   bool staleRestored = false;
@@ -695,7 +695,7 @@ final class EngineSimulation {
     _event('restoreDb|${d.name}|${saved.step}|${action.name}');
   }
 
-  /// Causal stale-restore trigger (Efe ruling): the restored snapshot's
+  /// Causal stale-restore trigger: the restored snapshot's
   /// member set lacks an identity that is current at restore time. The sim
   /// has global knowledge, like [ReferenceOracle.startIncarnation].
   void _markStaleRestored(_Dev d, int snapshotStep, String memberIdsBefore) {
@@ -770,7 +770,7 @@ final class EngineSimulation {
     await SyncDevice.pair(inviter: inviter.device, joiner: d.device);
     inviter.forgetSnapshots();
     // The re-pair above clears needsRepairing, so _repairStranded never sees
-    // this loss: act on the stranded-member prompt here (Efe ruling).
+    // this loss: act on the stranded-member prompt here.
     if (!simRepairDisabled && tuning.reinviteAfterKeyLoss && stranded.isNotEmpty) {
       await _reinviteStranded(d, stranded, remover);
     }
@@ -788,7 +788,7 @@ final class EngineSimulation {
       if (joiner == null) continue;
       final inviters = _g1Finals(except: joiner).where((x) => x != lost).toList();
       if (inviters.isEmpty) continue;
-      // Class-C discriminator (Efe ruling): a stranded member whose key is
+      // Class-C discriminator: a stranded member whose key is
       // revoked can only come back as a FRESH identity via an aware inviter;
       // pair() with the revoked key would throw, so skip instead.
       final joinerPub = joiner.membership.identity.ed25519Pub;
@@ -963,7 +963,7 @@ final class EngineSimulation {
     }
   }
 
-  /// Efe ruling (class C): model the user acting on the repair prompt.
+  /// class C rule: model the user acting on the repair prompt.
   /// After ANY stranding op (keyLost, restoreDir, fullRollback), a device
   /// with needsRepairing re-pairs itself when its own rows are unrooted, and
   /// an active member re-invites the members whose rows stranded on the
@@ -1217,13 +1217,13 @@ final class EngineSimulation {
       _violate(OracleViolationKind.notQuiescent, '*', '*', 'after ${tuning.maxFinalRounds} rounds');
     }
 
-    // Efe ruling (stale restore): exclude a staleRestored device only on
+    // stale restore rule: exclude a staleRestored device only on
     // auth-only failure evidence to every converged device for K consecutive
     // final rounds; a device some converged device still accepts keeps its
     // violations (real bug). Excluded devices' cells leave required/optional
     // and observed.
     final excluded = _staleExcluded(quiesceSet, authFailRounds, otherFailRounds);
-    // Efe ruling (100336) (a): carrier-reachability. A required/optional id
+    // 100336 rule (a): carrier-reachability. A required/optional id
     // whose winning write is authored by an excluded device AND of which no
     // converged device holds any copy is not expectable on the converged
     // side; a copy that crossed keeps it required.
@@ -1309,7 +1309,7 @@ final class EngineSimulation {
     }
   }
 
-  /// Efe discriminator (intra-cluster divergence): every revocation row a
+  /// Discriminator (intra-cluster divergence): every revocation row a
   /// device stores, and the ids its active view still counts, with the
   /// excluded set - so "has the record but view ignores it" vs "record never
   /// arrived" is decidable from the log.
@@ -1341,7 +1341,7 @@ final class EngineSimulation {
 
   static String _short(List<int> bytes) => bytes.take(6).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
-  /// ACF-45 probe: registrations the OTHER finals have but this device's
+  /// Probe: registrations the OTHER finals have but this device's
   /// store lacks - 'missing on receiver' made visible per origin.
   Future<void> _logRegistrationRemerge() async {
     final all = <String, OriginRegistration>{};
@@ -1361,7 +1361,7 @@ final class EngineSimulation {
     }
   }
 
-  /// ACF-45 probe: registrations per device (origin->signer), so owner
+  /// Probe: registrations per device (origin->signer), so owner
   /// availability on each peer is decidable from the log.
   void _logRegistrations() {
     for (final d in _finals) {
@@ -1404,9 +1404,9 @@ final class EngineSimulation {
 
   /// Per-device evidence of one final-phase session: auth-only failure
   /// (notAuthorized/refusedByPeer) counts toward the stale exclusion; any
-  /// other failure kind blocks it (Efe ruling).
+  /// other failure kind blocks it.
   void _recordAuthEvidence(_Dev a, _Dev b, Map<String, int> roundAuthFail, Map<String, int> roundOtherFail) {
-    // F1 (Efe joint review): a pair counts as an auth rejection ONLY when at
+    // F1: a pair counts as an auth rejection ONLY when at
     // least one side reports an explicit auth category (notAuthorized /
     // refusedByPeer). The other side may then mirror it as notReachable. Any
     // other failure combination - including both-failed-unknown - counts as
@@ -1423,7 +1423,7 @@ final class EngineSimulation {
     }
   }
 
-  /// Efe ruling (amended): partition the quiesce set into clusters by
+  /// amended rule: partition the quiesce set into clusters by
   /// mutual-complete sessions. A cluster is excludable-as-stale iff EVERY
   /// device in it is stale-marked AND every device outside it auth-fails it
   /// (K consecutive rounds, no other failure kind). Clusters holding a
@@ -1463,7 +1463,7 @@ final class EngineSimulation {
   /// G2 member ever known in G1).
   void _checkMembership(Set<String> excluded) {
     final expected = {for (final d in _finals) d.device.memberId};
-    // Efe ruling (stranded-revoked, A+C): an identity whose every revocation
+    // stranded-revoked, A+C rule: an identity whose every revocation
     // record was authored inside the excluded stale cluster cannot be
     // expected revoked on the converged set; inside the stale cluster it IS
     // still expected revoked (holders kept their records).
@@ -1471,14 +1471,14 @@ final class EngineSimulation {
     final pubOfHex = <String, List<int>>{
       for (final d2 in _devs) _hex6(d2.membership.identity.ed25519Pub): d2.membership.identity.ed25519Pub,
     };
-    // Efe ruling (100336) (b): a final identity whose EVERY member row was
+    // 100336 rule (b): a final identity whose EVERY member row was
     // authored inside the excluded cluster is not expected in converged
     // views; any converged-authored or converged-held row keeps it expected.
     final strandedMembers = _strandedMemberIdentities(excluded);
     for (final d in _finals) {
       if (excluded.contains(d.name)) continue;
       if (d.device.needsRepairing) {
-        // Efe ruling: an unrepaired device is fail-closed by design; only a
+        // Rule: an unrepaired device is fail-closed by design; only a
         // re-paired device must converge. Counted, not violated.
         _stats.count('endgame.needsRepairing');
         continue;
@@ -1508,7 +1508,7 @@ final class EngineSimulation {
             })
           : expected.difference(strandedMembers);
       if (view.length != expectSet.length || !view.containsAll(expectSet)) {
-        // Efe ruling (100336) (b), device-id clause: id-level view diffs that
+        // 100336 rule (b), device-id clause: id-level view diffs that
         // are entirely about excluded-cluster identities (old crossed ids of
         // an excluded device still active here, or its stranded current id)
         // are stale-cluster divergence, counted, not membership violations.
@@ -1537,7 +1537,7 @@ final class EngineSimulation {
     }
   }
 
-  /// Efe ruling (stranded-revoked): pubs whose EVERY revocation record was
+  /// stranded-revoked rule: pubs whose EVERY revocation record was
   /// authored by a device inside [excluded]. Stat per identity.
   Set<String> _strandedRevokedPubs(Set<String> excluded) {
     if (excluded.isEmpty) return const {};
@@ -1599,7 +1599,7 @@ final class EngineSimulation {
           if (_heldWriteId(d, h.envelope) case final id?) id,
       };
 
-  /// Efe ruling (100336) (b): rowsByIdentity maps each member-row pk (the
+  /// 100336 rule (b): rowsByIdentity maps each member-row pk (the
   /// named identity's member id) to its row pk -> the set of AUTHOR device
   /// names (from the row cell's node). Authorship decides, not holding.
   Set<String> _strandedMemberIdentities(Set<String> excluded) {
@@ -1636,7 +1636,7 @@ final class EngineSimulation {
   }
 }
 
-/// Efe ruling (100336), pure decision core (a): CARRIER-REACHABILITY. A
+/// 100336 rule, pure decision core (a): CARRIER-REACHABILITY. A
 /// required write id is dropped on the converged side iff ALL of: the
 /// writer device is inside the excluded cluster; no converged device holds
 /// a copy of that exact version in its store or held envelopes (if any
@@ -1662,7 +1662,7 @@ Set<int> unreachableClusterWinners({
   return out;
 }
 
-/// Efe ruling (100336), pure decision core (b): a FINAL identity is not
+/// 100336 rule, pure decision core (b): a FINAL identity is not
 /// expected in converged views iff EVERY member row naming it was authored
 /// inside the excluded cluster. Any converged-authored row, or a row copy a
 /// converged device holds, keeps the identity expected (gates).

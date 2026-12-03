@@ -816,7 +816,7 @@ final class SyncSession {
       return;
     }
     // After a ledger write failure nothing more is committed and the cursor
-    // stays put, so the peer sends the rest again next session (U11/Efe-R1).
+    // stays put, so the peer sends the rest again next session.
     if (_storageError) {
       await _send(channel, BatchAck(batch.batchId));
       return;
@@ -966,7 +966,7 @@ final class SyncSession {
   }
 
   /// Persists the revocation records among [changes] to the sync ledger
-  /// before they are committed (U11/Efe-1). Returns `false` on a ledger
+  /// before they are committed. Returns `false` on a ledger
   /// write failure: the caller commits none of them, and the session stops
   /// sending and ends partial with storage error (D7).
   Future<bool> _retainRevocations(List<Change> changes) async {

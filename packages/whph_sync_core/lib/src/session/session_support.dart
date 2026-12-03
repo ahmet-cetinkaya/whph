@@ -190,7 +190,7 @@ SessionDecision decideWith(Membership m, ChangeEnvelope envelope, List<(OriginMa
       for (final (manifest, verdict) in candidates) {
         if (verdict is! VerifiedManifest) continue;
         // A flagged signer with no known cutoff waits for its revocation
-        // record instead of being verified without one (U11/Efe-R1).
+        // record instead of being verified without one.
         if (m.isFlaggedWithoutRecord(verdict.signerPub)) {
           unverified ??= manifest;
           continue;

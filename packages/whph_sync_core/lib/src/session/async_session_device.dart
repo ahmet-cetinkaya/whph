@@ -50,7 +50,7 @@ abstract interface class AsyncSessionDevice {
   Future<void> recordGrant(EpochGrant grant);
 
   /// Persists the signed revocation records among [changes] to the ledger
-  /// before they are committed (U11/Efe-1); throws [SyncLedgerWriteException].
+  /// before they are committed; throws [SyncLedgerWriteException].
   Future<void> retainReceivedRevocations(Iterable<Change> changes);
 
   /// Membership upkeep after a session (D7); returns whether it wrote.

@@ -144,7 +144,7 @@ void main() {
           reason: 'user rows still move');
     });
 
-    // Efe ruling (class C): a DIRECTORY restore strands member rows exactly
+    // class C rule: a DIRECTORY restore strands member rows exactly
     // like a key loss; the flag must be set, and only pair() may clear it.
     test('dir_restore_strands_member_rows_and_needs_repairing', () async {
       final [b, c, d1, x] = [for (var i = 0; i < 4; i++) await newDevice('D$i', seed: 730 + i)];
@@ -171,7 +171,7 @@ void main() {
       expect(d1.needsRepairing, isFalse, reason: 'pair() clears the flag');
     });
 
-    // ACF-45 fail-before: a re-invited member's row, authored by an inviter
+    // Fail-before: a re-invited member's row, authored by an inviter
     // whose own re-registration chain is newer than the receiver's anchor
     // set, must still root on EVERY peer after a full quiet sync. Found by
     // SC-001 seed 100006 ({d0,d1,d2}: d1 stored the row, rooted view
