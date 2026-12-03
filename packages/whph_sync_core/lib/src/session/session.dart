@@ -60,7 +60,7 @@ import 'transport.dart';
 
 /// Test hooks of one session side.
 final class SessionHooks {
-  const SessionHooks({this.outgoingBatch, this.afterBatchSent, this.beforeApply});
+  const SessionHooks({this.outgoingBatch, this.afterBatchSent, this.beforeApply, this.relayGapAfterVector});
 
   /// Replaces each outgoing change batch before it is encoded (models a
   /// tampering insider or relay: the receiver must reject the altered item).
@@ -71,6 +71,10 @@ final class SessionHooks {
 
   /// Called before a received data batch is applied.
   final void Function(ChangeBatchMessage batch)? beforeApply;
+
+  /// Sent right after this side's `VectorExchange`, like a relay does for a
+  /// member with a gap (async engine only).
+  final RelayGap? relayGapAfterVector;
 }
 
 /// One side of one sync session (see the library documentation).
