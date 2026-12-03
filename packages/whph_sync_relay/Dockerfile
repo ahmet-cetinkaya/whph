@@ -1,5 +1,6 @@
 # Multi-stage Dockerfile for whph-sync-relay
-FROM dart:stable AS build
+# dart:stable, pinned by digest so a rebuild cannot change the toolchain silently.
+FROM dart:stable@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591 AS build
 
 WORKDIR /app
 
@@ -30,4 +31,4 @@ USER relayuser
 EXPOSE 8787
 
 ENTRYPOINT ["relay"]
-CMD ["--port", "8787", "--state-dir", "/data/relay-state", "--token-file", "/run/secrets/tokens.txt", "--static-key-file", "/run/secrets/static.key"]
+CMD ["--port", "8787", "--state-dir", "/data/relay-state", "--token-file", "/run/secrets/tokens_txt", "--static-key-file", "/run/secrets/static_key"]
