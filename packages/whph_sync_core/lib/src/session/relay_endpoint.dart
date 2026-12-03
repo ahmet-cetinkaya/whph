@@ -1,19 +1,21 @@
 import 'dart:typed_data';
 
+import '../crypto/noise.dart';
+
 /// Where and how a session reaches a self-hosted relay instead of a group
-/// member. The relay is honest-but-untrusted: it is pinned by its static key
+/// member. The relay is honest-but-untrusted: it is pinned by the fingerprint of its static key
 /// and gets the group token, never key material.
 final class RelayEndpoint {
   RelayEndpoint({
-    required Uint8List pinnedStatic,
+    required Uint8List pinnedFingerprint,
     required Uint8List token,
     required this.peerId,
     this.maxEnvelopesPerSession = defaultMaxEnvelopesPerSession,
     this.maxBytesPerSession = defaultMaxBytesPerSession,
     this.allowRestoreSwitch = true,
-  })  : pinnedStatic = Uint8List.fromList(pinnedStatic),
+  })  : pinnedFingerprint = Uint8List.fromList(pinnedFingerprint),
         token = Uint8List.fromList(token) {
-    if (this.pinnedStatic.length != 32) throw ArgumentError.value(pinnedStatic.length, 'pinnedStatic');
+    if (this.pinnedFingerprint.length != 32) throw ArgumentError.value(pinnedFingerprint.length, 'pinnedFingerprint');
     if (this.token.length != tokenLength) throw ArgumentError.value(token.length, 'token');
   }
 
@@ -26,8 +28,9 @@ final class RelayEndpoint {
   static const defaultMaxEnvelopesPerSession = 15000;
   static const defaultMaxBytesPerSession = 96 * 1024 * 1024;
 
-  /// The relay's static key, from the invitation.
-  final Uint8List pinnedStatic;
+  /// Fingerprint of the relay's static key ([x25519Fingerprint]), from the
+  /// invitation. The key itself is only known after the handshake.
+  final Uint8List pinnedFingerprint;
 
   /// The group token.
   final Uint8List token;

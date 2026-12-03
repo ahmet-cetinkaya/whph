@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import '../crypto/envelope.dart';
 import '../crypto/epoch.dart';
 import '../crypto/manifest_signer.dart';
+import '../crypto/noise.dart';
 import '../crypto/primitives.dart';
 import '../model/change.dart';
 import '../model/envelope.dart';
@@ -277,7 +278,7 @@ final class AsyncSyncSession {
         initiator: true,
         staticKey: device.membership.identity.x25519,
         acceptRemoteStatic: (pub) {
-          final ok = constantTimeEquals(pub, endpoint.pinnedStatic);
+          final ok = constantTimeEquals(x25519Fingerprint(pub), endpoint.pinnedFingerprint);
           if (!ok) rejectedStatic = true;
           return ok;
         },

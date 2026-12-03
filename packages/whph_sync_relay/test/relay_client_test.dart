@@ -31,12 +31,12 @@ final class _Relay {
   void _init(X25519KeyPair pair) => key = pair;
 
   RelayEndpoint endpoint({
-    Uint8List? pinnedStatic,
+    Uint8List? pinnedFingerprint,
     int? maxEnvelopes,
     bool allowRestoreSwitch = true,
   }) =>
       RelayEndpoint(
-        pinnedStatic: pinnedStatic ?? key.publicKey,
+        pinnedFingerprint: pinnedFingerprint ?? x25519Fingerprint(key.publicKey),
         token: token,
         peerId: 'relay:test',
         maxEnvelopesPerSession: maxEnvelopes ?? RelayEndpoint.defaultMaxEnvelopesPerSession,
@@ -119,7 +119,7 @@ void main() {
     final [a, _] = await pair(2);
     final other = await X25519KeyPair.generate();
 
-    final result = await relay.sync(a, endpoint: relay.endpoint(pinnedStatic: other.publicKey));
+    final result = await relay.sync(a, endpoint: relay.endpoint(pinnedFingerprint: x25519Fingerprint(other.publicKey)));
 
     expect(result, isA<SessionFailed>().having((r) => r.category, 'category', SessionFailure.notAuthorized));
     expect(relay.store.registrations, isEmpty);
