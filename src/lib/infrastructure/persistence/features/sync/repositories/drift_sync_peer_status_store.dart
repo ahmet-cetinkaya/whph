@@ -56,6 +56,12 @@ class DriftSyncPeerStatusStore implements ISyncPeerStatusStore {
       );
 
   @override
+  Future<void> forget(String memberId) => _database.customUpdate(
+        'DELETE FROM sync_peer_state_table WHERE member_id = ?',
+        variables: [Variable<String>(memberId)],
+      );
+
+  @override
   Future<void> saveAddresses(String memberId, List<String> addresses) => _addresses.saveAddresses(memberId, addresses);
 
   @override

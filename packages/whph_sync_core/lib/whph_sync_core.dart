@@ -38,6 +38,7 @@ export 'src/protocol/messages.dart';
 export 'src/protocol/version.dart';
 export 'src/session/async_session.dart';
 export 'src/session/async_session_device.dart';
+export 'src/session/relay_endpoint.dart';
 export 'src/session/secure_channel.dart';
 export 'src/session/session.dart';
 export 'src/session/session_result.dart';

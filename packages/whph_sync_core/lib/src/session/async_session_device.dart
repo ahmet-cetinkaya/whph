@@ -12,6 +12,7 @@ import '../model/change.dart';
 import '../model/manifest.dart';
 import '../model/ids.dart';
 import '../protocol/messages.dart';
+import 'relay_endpoint.dart';
 import '../store/async_sync_store_port.dart';
 import '../store/replica_store.dart';
 import '../store/sync_ledger.dart';
@@ -227,6 +228,17 @@ final class InMemoryAsyncSessionDevice implements AsyncSessionDevice {
   }) =>
       AsyncSyncSession(this, transport,
               initiator: true, expectedPeer: peerMemberId, hooks: hooks, onProgress: onProgress)
+          .run();
+
+  /// Runs a session as initiator towards a relay.
+  Future<SessionResult> initiateRelay(
+    ISyncTransport transport,
+    RelayEndpoint relay, {
+    SessionHooks hooks = const SessionHooks(),
+    SessionProgressCallback? onProgress,
+  }) =>
+      AsyncSyncSession(this, transport,
+              initiator: true, expectedPeer: relay.peerId, hooks: hooks, onProgress: onProgress, relay: relay)
           .run();
 
   /// Serves an incoming session.

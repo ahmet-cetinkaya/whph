@@ -39,6 +39,9 @@ abstract interface class ISyncPeerStatusStore {
   /// clears it).
   Future<void> setResult(String memberId, SyncResultCategory? category);
 
+  /// Drops everything stored for [memberId], for a peer that no longer exists (a removed relay).
+  Future<void> forget(String memberId);
+
   Future<void> saveAddresses(String memberId, List<String> addresses);
 
   /// The stored name and platform of each member that has a row.

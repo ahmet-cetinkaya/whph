@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:whph/core/application/features/sync/models/sync_run_report.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_relay_client.dart';
 import 'package:whph/core/application/features/sync/services/sync_engine_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_ledger_mark_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_startup_check_service.dart';
@@ -166,14 +167,20 @@ class Lab {
     return SessionPair(results[0], results[1]);
   }
 
-  SyncEngineService _engineOf(LabDevice from, LoopbackConnector connector) => SyncEngineService(
+  SyncEngineService _engineOf(LabDevice from, LoopbackConnector connector) => engineOf(from, connector: connector);
+
+  /// The engine of [from]; with [relayClient] the relay of its group is one more peer. Keep one engine per device
+  /// when a test depends on what the engine remembers between runs.
+  SyncEngineService engineOf(LabDevice from, {LoopbackConnector? connector, ISyncRelayClient? relayClient}) =>
+      SyncEngineService(
         membershipService: from.security.service,
         statusStore: DriftSyncPeerStatusStore(from.db.db),
         peerStateStore: from.security.peerStates,
-        connector: connector,
+        connector: connector ?? LoopbackConnector(),
         host: from.host,
         upgradeService: DoneUpgradeService(),
         device: from.device,
+        relayClient: relayClient,
         port: _loopbackPort,
         now: () => DateTime.fromMillisecondsSinceEpoch(from.clock.nowMs, isUtc: true),
       );
