@@ -7,7 +7,11 @@ import 'package:whph/core/application/features/sync/commands/create_pairing_invi
 import 'package:whph/core/application/features/sync/commands/pair_from_invitation_command.dart';
 import 'package:whph/core/application/features/sync/commands/remove_sync_member_command.dart';
 import 'package:whph/core/application/features/sync/commands/renew_sync_identity_command.dart';
+import 'package:whph/core/application/features/sync/commands/remove_sync_relay_command.dart';
 import 'package:whph/core/application/features/sync/commands/rename_sync_member_command.dart';
+import 'package:whph/core/application/features/sync/commands/set_sync_relay_command.dart';
+import 'package:whph/core/application/features/sync/models/sync_relay_status.dart';
+import 'package:whph/core/application/features/sync/queries/get_sync_relay_status_query.dart';
 import 'package:whph/core/application/features/sync/commands/start_pairing_with_address_command.dart';
 import 'package:whph/core/application/features/sync/commands/sync_now_command.dart';
 import 'package:whph/core/application/features/sync/models/sync_member_summary.dart';
@@ -108,6 +112,19 @@ void registerSyncFeature(
     )
     ..registerHandler<RenameSyncMemberCommand, void, RenameSyncMemberCommandHandler>(
       () => RenameSyncMemberCommandHandler(container.resolve<SyncMembershipService>()),
+    )
+    ..registerHandler<SetSyncRelayCommand, void, SetSyncRelayCommandHandler>(
+      () => SetSyncRelayCommandHandler(container.resolve<SyncMembershipService>()),
+    )
+    ..registerHandler<RemoveSyncRelayCommand, void, RemoveSyncRelayCommandHandler>(
+      () => RemoveSyncRelayCommandHandler(container.resolve<SyncEngineService>()),
+    )
+    ..registerHandler<GetSyncRelayStatusQuery, SyncRelayStatus?, GetSyncRelayStatusQueryHandler>(
+      () => GetSyncRelayStatusQueryHandler(
+        container.resolve<SyncMembershipService>(),
+        container.resolve<ISyncPeerStatusStore>(),
+        container.resolve<SyncEngineService>(),
+      ),
     )
     ..registerHandler<SyncNowCommand, SyncNowCommandResponse, SyncNowCommandHandler>(
       () => SyncNowCommandHandler(container.resolve<SyncScheduler>()),

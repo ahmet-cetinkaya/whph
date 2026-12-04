@@ -37,6 +37,12 @@ class SyncRelayConfig {
 
   static bool isRelayPeerId(String peerId) => peerId.startsWith(relayPeerIdPrefix);
 
+  /// `host:port` of the relay, for display: the url without scheme, so no credentials a url may carry.
+  String get address {
+    final uri = Uri.parse(url);
+    return uri.hasPort ? '${uri.host}:${uri.port}' : uri.host;
+  }
+
   SyncRelayConfig withRestoreSwitchUsed(bool used) =>
       SyncRelayConfig(url: url, token: token, fingerprint: fingerprint, restoreSwitchUsed: used);
 

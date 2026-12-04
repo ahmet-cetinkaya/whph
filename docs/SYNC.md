@@ -22,6 +22,7 @@ Planning and decision identifiers (D1, U10, FR-024 ...) come from the change
 - [Upgrade from the legacy sync](#upgrade-from-the-legacy-sync)
 - [Rolling back the upgrade](#rolling-back-the-upgrade)
 - [Groups, restore, import and reset](#groups-restore-import-and-reset)
+- [Relay](#relay)
 - [How to add a synced table](#how-to-add-a-synced-table)
 - [Performance-test procedure](#performance-test-procedure)
 - [Troubleshooting](#troubleshooting)
@@ -261,6 +262,32 @@ Anything synced from a v38 device after the upgrade is not visible to v0.24.3.
 - **Demo data reset is blocked while paired** (U6): "paired" means the device
   holds group keys, is not removed or key-lost, and has at least one other
   non-revoked member.
+
+## Relay
+
+A group can have one relay: a server you host that stores the encrypted log
+of the group, so devices that are never online together still converge. The
+relay sees only encrypted envelopes.
+
+- **Invitation**: `whph-relay://host:port/<token-hex>#<fingerprint-hex>`. The
+  device pins the relay by the fingerprint of its static key and checks it
+  before it sends the token, so the token never reaches another server.
+- **Storage**: the relay url, token and fingerprint are kept in the sync key
+  file (`sync_keys.json`, key `relay`). The url is stored with the token because
+  it can carry credentials. A device removed from its group drops the relay
+  entry; so does removing the relay in the app.
+- **Peer**: the engine syncs with the relay as one more peer, id
+  `relay:<fingerprint-hex>`. A relay session that is cut or stalls ends by the
+  client frame timeouts and a 15 minute session deadline.
+- **Lost ranges**: when the relay reports ranges it no longer holds, the card
+  shows the relay as behind until a LAN session covers them.
+- **New keys pending**: set when a finished relay session held records it could
+  not read for lack of a key; cleared after a finished LAN session.
+- **Memory only**: the lost-ranges and new-keys-pending flags are not saved.
+  After an app restart they are empty until the next relay session reports them
+  again.
+- **Restore switch**: the relay may switch the origin once after a restore. The
+  used flag is saved in the key file and cleared after a finished LAN session.
 
 ## How to add a synced table
 
