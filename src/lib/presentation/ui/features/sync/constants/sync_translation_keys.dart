@@ -200,4 +200,23 @@ class SyncTranslationKeys extends application.SyncTranslationKeys {
   static const String upgradeProgress = 'sync.members.upgrade_progress';
   static const String upgradeStalled = 'sync.members.upgrade_stalled';
   static const String demoResetBlocked = 'sync.demo.reset_blocked';
+
+  // Relay card
+  static const String relayTitle = 'sync.relay.title';
+  static const String relayDescription = 'sync.relay.description';
+  static const String relayAdd = 'sync.relay.add';
+  static const String relayAddTitle = 'sync.relay.add_title';
+  static const String relayInvitationLabel = 'sync.relay.invitation_label';
+  static const String relayInvitationInvalid = 'sync.relay.invitation_invalid';
+  static const String relayAddAction = 'sync.relay.add_action';
+  static const String relayRemove = 'sync.relay.remove';
+  static const String relayRemoveTitle = 'sync.relay.remove_title';
+  static const String relayRemoveDescription = 'sync.relay.remove_description';
+  static const String relayLastSync = 'sync.relay.last_sync';
+  static const String relayRefused = 'sync.relay.refused';
+  static const String relayBehind = 'sync.relay.behind';
+  static const String relayNewKeysPending = 'sync.relay.new_keys_pending';
+  static const String relayLoadError = 'sync.relay.load_error';
+  static const String relayAddError = 'sync.relay.add_error';
+  static const String relayRemoveError = 'sync.relay.remove_error';
 }

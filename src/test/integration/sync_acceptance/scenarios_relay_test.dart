@@ -201,6 +201,21 @@ void main() {
     expect(a.security.service.relay!.restoreSwitchUsed, isFalse);
   });
 
+  test('data held for missing epoch keys shows as new keys pending until a LAN session ran', () async {
+    final connector = LoopbackConnector()..responder = b.respond;
+    final config = relayConfig();
+    final engine = lab.engineOf(a, connector: connector, relayClient: _HeldForKeysRelay());
+    await a.security.service.setRelay(config);
+    await a.security.peerStates.saveAddresses(b.memberId, [loopbackAddress]);
+
+    await engine.syncPeer(config.peerId);
+    expect(engine.relayNewKeysPending, isTrue);
+
+    await engine.syncPeer(b.memberId);
+    await connector.settle();
+    expect(engine.relayNewKeysPending, isFalse);
+  });
+
   test('a relay gap clears once a LAN session leaves this device holding the range', () async {
     await addNote(b, 'n1', 'from B');
     final origin = OriginId.fromHex(await b.origin());
@@ -224,6 +239,12 @@ void main() {
 
     expect(engine.relayLost[origin], [beyond]);
   });
+}
+
+class _HeldForKeysRelay implements ISyncRelayClient {
+  @override
+  Future<SessionResult> sync(SyncRelayConfig relay) async =>
+      SessionComplete(SessionStats()..heldMissingKey = 3, relay.peerId);
 }
 
 class _RestoreRelay implements ISyncRelayClient {

@@ -27,6 +27,7 @@ import 'package:whph/presentation/ui/features/sync/components/remove_member_dial
 import 'package:whph/presentation/ui/features/sync/components/sync_group_state_card.dart';
 import 'package:whph/presentation/ui/features/sync/components/sync_device_list_item/sync_device_list_item.dart';
 import 'package:whph/presentation/ui/features/sync/components/sync_pairing_status_listener.dart';
+import 'package:whph/presentation/ui/features/sync/components/sync_relay_card.dart';
 import 'package:whph/presentation/ui/features/sync/components/sync_repair_banner.dart';
 import 'package:whph/presentation/ui/features/sync/components/sync_upgrade_progress_banner.dart';
 import 'package:whph/presentation/ui/features/sync/pages/add_sync_device_page/add_sync_device_page.dart';
@@ -285,6 +286,8 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
               const SliverToBoxAdapter(child: SyncUpgradeProgressBanner()),
 
               SliverToBoxAdapter(child: SyncGroupStateCard(groupState: _groupState, onPair: _showAddDevicePage)),
+
+              if (_groupState == SyncGroupState.member) const SliverToBoxAdapter(child: SyncRelayCard()),
 
               if (_shouldShowRepairBanner)
                 SliverToBoxAdapter(
