@@ -13,6 +13,7 @@ import 'dart:typed_data';
 import '../crypto/envelope.dart';
 import '../crypto/epoch.dart';
 import '../crypto/manifest_signer.dart';
+import '../crypto/noise.dart';
 import '../crypto/primitives.dart';
 import '../model/change.dart';
 import '../model/envelope.dart';
@@ -25,6 +26,7 @@ import '../store/async_sync_store_port.dart';
 import '../store/sync_ledger.dart';
 import '../store/replica_store.dart';
 import '../store/sync_store.dart';
+import 'relay_endpoint.dart';
 import 'relay_winner.dart';
 import 'secure_channel.dart';
 import 'session_result.dart';
@@ -48,6 +50,7 @@ final class AsyncSyncSession {
     this.expectedPeer,
     required this.hooks,
     this.onProgress,
+    this.relay,
   });
 
   final AsyncSessionDevice device;
@@ -55,6 +58,10 @@ final class AsyncSyncSession {
   final bool initiator;
   final String? expectedPeer;
   final SessionHooks hooks;
+
+  /// Set when the peer is a relay: this device is the initiator, pins the
+  /// relay's key, and sends no key material (see [_runRelay]).
+  final RelayEndpoint? relay;
   final SessionProgressCallback? onProgress;
   final SessionStats stats = SessionStats();
 
@@ -112,7 +119,9 @@ final class AsyncSyncSession {
       await _channel?.abort();
       await _transport.close();
       final failure = _failure!;
-      if (failure is SessionAbort && failure.category == SessionFailure.restoreDetected) {
+      if (failure is SessionAbort &&
+          failure.category == SessionFailure.restoreDetected &&
+          (relay?.allowRestoreSwitch ?? true)) {
         // D15: the local DB is behind what the peer holds of this origin.
         await device.switchOriginAfterPeerCursor(failure.peerCursor!);
       }
@@ -143,6 +152,7 @@ final class AsyncSyncSession {
   // --- Handshake, version check, arbitration -------------------------------------
 
   Future<SessionResult> _run() async {
+    if (relay != null) return _runRelay();
     final m = device.membership;
     final config = device.config;
     var rejectedStatic = false;
@@ -245,6 +255,61 @@ final class AsyncSyncSession {
     return _exchange(channel);
   }
 
+  /// The relay leg: pinned relay key, token beside the `Hello`, no member
+  /// lookup, no registry or key handover from the peer's side (see DESIGN.md
+  /// of the relay).
+  Future<SessionResult> _runRelay() async {
+    final endpoint = relay!;
+    if (!initiator) throw StateError('a relay session is always the initiator');
+    _peerId = endpoint.peerId;
+    final hello = Hello(
+      protocolVersion: device.config.protocolVersion,
+      minCompatible: device.config.minCompatible,
+      appVersion: device.config.appVersion,
+      memberId: device.memberId,
+      deviceName: relayDeviceName,
+      wallMs: device.now(),
+    );
+    var rejectedStatic = false;
+    final SecureChannel channel;
+    try {
+      (channel, _) = await SecureChannel.handshake(
+        transport: _transport,
+        initiator: true,
+        staticKey: device.membership.identity.x25519,
+        acceptRemoteStatic: (pub) {
+          final ok = constantTimeEquals(x25519Fingerprint(pub), endpoint.pinnedFingerprint);
+          if (!ok) rejectedStatic = true;
+          return ok;
+        },
+        hello: Uint8List.fromList([...SyncCodec.encode(hello), ...endpoint.token]),
+      );
+    } on SyncCryptoException {
+      throw SessionAbort(rejectedStatic ? SessionFailure.notAuthorized : SessionFailure.securityError);
+    }
+    _channel = channel;
+    final SyncMessage answer;
+    try {
+      answer = await channel.receive();
+    } on TransportClosedException {
+      throw const SessionAbort(SessionFailure.refusedByPeer);
+    }
+    switch (evaluateHelloAnswer(local: hello, answer: answer)) {
+      case Incompatible(:final mustUpdate):
+        await channel.close();
+        return SessionFailed(stats, _peerId, SessionFailure.needsUpdate, mustUpdate: mustUpdate);
+      case Compatible():
+        break;
+    }
+    // The relay sends no key handover and never lacks one: batches are fine
+    // from the first message.
+    _handoverReceived = true;
+    return _exchange(channel);
+  }
+
+  /// What a device calls itself towards a relay: nothing that identifies it.
+  static const relayDeviceName = 'whph';
+
   // --- Exchange --------------------------------------------------------------------
 
   Future<SessionResult> _exchange(SecureChannel channel) async {
@@ -300,6 +365,9 @@ final class AsyncSyncSession {
       case VectorExchange vx:
         if (!_registryReceived || _peerVx != null) throw const MalformedMessageException('unexpected VectorExchange');
         await _onVectorExchange(channel, vx);
+        // No key handover follows on the relay leg: envelopes held for a key
+        // this device got earlier by LAN are retried here instead.
+        if (relay != null) await _retryHeld(includeApplyFailed: false);
       case RelayGap(:final lost):
         if (_peerVx == null || stats.relayLost.isNotEmpty) throw const MalformedMessageException('unexpected RelayGap');
         stats.relayLost = lost;
@@ -385,7 +453,8 @@ final class AsyncSyncSession {
     _reportProgress();
     final peerCursor = _peerVector[(await _store.localOrigin()).hex] ?? 0;
     if (peerCursor > await _store.nextSeq() - 1) {
-      await _send(channel, ErrorMessage(SyncErrorCategory.preparing));
+      // A relay is not asked to wait: it has no session to hold open.
+      if (relay == null) await _send(channel, ErrorMessage(SyncErrorCategory.preparing));
       throw SessionAbort(SessionFailure.restoreDetected, peerCursor: peerCursor);
     }
     _peerVxReady.complete(vx);
@@ -417,6 +486,7 @@ final class AsyncSyncSession {
   // --- Writer ------------------------------------------------------------------------
 
   Future<void> _writer(SecureChannel channel) async {
+    if (relay != null) return _relayWriter(channel);
     final m = device.membership;
     await _send(channel, OriginRegistry(await _store.registrations()));
     await _send(
@@ -459,6 +529,36 @@ final class AsyncSyncSession {
     _endMarkerId = endId;
     await _sendBatch(channel, ChangeBatchMessage(batchId: endId, ranges: const {}), data: false);
     await _guard(_endAcked.future);
+  }
+
+  /// The relay leg's writer: the registry and vector first, then the upload
+  /// against the relay's vector. No key handover and no refetch: the relay
+  /// holds no keys and no cells to repair, and it learns nothing about this
+  /// device's epochs.
+  Future<void> _relayWriter(SecureChannel channel) async {
+    await _send(channel, OriginRegistry(await _store.registrations()));
+    await _send(
+      channel,
+      VectorExchange(
+        vector: {for (final e in (await _store.vector()).entries) OriginId.fromHex(e.key): e.value},
+        refetch: const [],
+        heldEpochs: const [],
+      ),
+    );
+    await _guard(_peerVxReady.future);
+    await _stream(channel);
+    final endId = _nextBatchId++;
+    _endMarkerId = endId;
+    await _sendBatch(channel, ChangeBatchMessage(batchId: endId, ranges: const {}), data: false);
+    await _guard(_endAcked.future);
+  }
+
+  /// Whether the relay session has sent as much as one session may. The rest
+  /// goes in the next session, which resumes from the relay's vector.
+  bool _uploadBudgetSpent(SecureChannel channel) {
+    final endpoint = relay;
+    if (endpoint == null) return false;
+    return stats.envelopesSent >= endpoint.maxEnvelopesPerSession || channel.bytesSent >= endpoint.maxBytesPerSession;
   }
 
   Future<List<CellKey>> _refetchKeys() async {
@@ -551,7 +651,7 @@ final class AsyncSyncSession {
         if (snapshot[o]! > (_peerVector[o] ?? 0)) OriginPlan(o, _peerVector[o] ?? 0, snapshot[o]!),
     ];
     var p = 0;
-    while (p < plans.length && !_storageError) {
+    while (p < plans.length && !_storageError && !_uploadBudgetSpent(channel)) {
       final draft = BatchDraft(device.config, own: (await _store.localOrigin()).hex);
       while (p < plans.length && !draft.full) {
         final plan = plans[p];
@@ -579,7 +679,7 @@ final class AsyncSyncSession {
       if (!sent) return;
       stats.sentVersions.addAll(draft.versions);
     }
-    if (!_storageError) await _serveAboveCursor(channel);
+    if (!_storageError && !_uploadBudgetSpent(channel)) await _serveAboveCursor(channel);
   }
 
   /// Adds the items of [plan] above its scan position to [draft] in seq order,
@@ -754,7 +854,7 @@ final class AsyncSyncSession {
       if (origin == own) continue;
       final from = math.max(snapshot[origin] ?? 0, _peerVector[origin] ?? 0);
       var cell = await _store.nextCellOfOrigin(origin, from);
-      while (cell != null && !_storageError) {
+      while (cell != null && !_storageError && !_uploadBudgetSpent(channel)) {
         final record = cell.record;
         final manifest = cell.manifest;
         if (manifest != null) {

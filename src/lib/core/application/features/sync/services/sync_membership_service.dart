@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:whph/core/application/features/sync/models/sync_relay_config.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_change_store.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_key_store.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_state_store.dart';
@@ -129,6 +130,7 @@ class SyncMembershipService {
 
   Membership? _membership;
   bool _needsRepairing = false;
+  SyncRelayConfig? _relay;
   Future<void> _queue = Future.value();
 
   SyncMembershipService({
@@ -171,6 +173,7 @@ class SyncMembershipService {
         await restored.restoreKeyFile(snapshot);
         _membership = restored;
         _needsRepairing = content.needsRepairing;
+        _relay = content.relay;
         await _refresh();
         if ((await _keyStore.adoptLegacyRevocations(_isGenuineLegacyRevocation)).adopted > 0) await _refresh();
         return true;
@@ -229,6 +232,7 @@ class SyncMembershipService {
           current.replaceIdentity(identity);
         }
         await _clearLedgerGroupState();
+        _relay = null;
         _needsRepairing = true;
         await _changeStore.bindIdentity(memberId: identity.memberId);
         final report = await _switchOrigin(OriginSwitchReason.keyLost, sentMark: sentMark);
@@ -392,6 +396,7 @@ class SyncMembershipService {
       });
 
   Future<void> _leaveForGroupSwitch() async {
+    _relay = null;
     await _switchOrigin(OriginSwitchReason.groupSwitch);
     membership.leaveGroup();
     await _clearLedgerGroupState();
@@ -488,9 +493,31 @@ class SyncMembershipService {
         return wrote;
       });
 
+  /// The relay of the group, or `null` when none is set up.
+  SyncRelayConfig? get relay => _relay;
+
+  /// Sets up the relay of the group, or removes it with `null`. The relay
+  /// belongs to the group, so it needs one.
+  Future<void> setRelay(SyncRelayConfig? relay) => _exclusive(() async {
+        if (relay != null && !(await _viewOf()).isPaired) {
+          throw const SyncMembershipException('a relay needs a group');
+        }
+        _relay = relay;
+        await _persistKeyFile();
+      });
+
   /// Writes the key file with the membership as it is now. A session that
   /// accepted an epoch key calls this; the membership has no other hook for
   /// keys it learned outside [refresh].
+  /// Records whether the relay's vector made this device switch its origin since the last LAN session. Does
+  /// nothing without a relay or when the flag already has that value.
+  Future<void> setRelayRestoreSwitchUsed(bool used) => _exclusive(() async {
+        final current = _relay;
+        if (current == null || current.restoreSwitchUsed == used) return;
+        _relay = current.withRestoreSwitchUsed(used);
+        await _persistKeyFile();
+      });
+
   Future<void> persistKeyFile() => _exclusive(_persistKeyFile);
 
   /// Rotation: the ledger counter first, then the key file with the new key,
@@ -579,7 +606,10 @@ class SyncMembershipService {
 
   Future<MembershipView> _refresh() async {
     final changed = await membership.rebuild(await _projectSecurityCells());
-    if (changed) await _persistKeyFile();
+    final dropsRelay = membership.removed && _relay != null;
+    // The token belongs to the group this device was removed from; it must not stay in the key file.
+    if (dropsRelay) _relay = null;
+    if (changed || dropsRelay) await _persistKeyFile();
     return _viewOf();
   }
 
@@ -637,7 +667,7 @@ class SyncMembershipService {
   Future<void> _writeSecurity(CellKey key, Uint8List record) => _changeStore.writeSecurityCell(key, record);
 
   Future<void> _persistKeyFile() => _keyStore.writeKeyFile(
-        SyncKeyFileContent(snapshot: membership.snapshotKeyFile(), needsRepairing: _needsRepairing),
+        SyncKeyFileContent(snapshot: membership.snapshotKeyFile(), needsRepairing: _needsRepairing, relay: _relay),
       );
 
   Future<void> _clearLedgerGroupState() async {
