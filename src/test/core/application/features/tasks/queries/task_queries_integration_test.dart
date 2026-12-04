@@ -49,6 +49,17 @@ void main() {
       await database.close();
     });
 
+    /// `add` stamps created_date with the current time, kept at whole-second
+    /// precision, so tasks added across a second boundary lose the dates the
+    /// tests set and reorder their tie-breaks. Writing the intended date back
+    /// keeps the created_date tie-breaker deterministic.
+    Future<void> addTask(Task task) async {
+      final createdDate = task.createdDate;
+      await taskRepository.add(task);
+      await (database.update(database.taskTable)..where((t) => t.id.equals(task.id)))
+          .write(TaskTableCompanion(createdDate: Value(createdDate)));
+    }
+
     group('GetTaskQuery Integration Tests', () {
       test('should retrieve a task from the database', () async {
         // Arrange - Create and store a task
@@ -64,7 +75,7 @@ void main() {
           parentTaskId: null,
         );
 
-        await taskRepository.add(task);
+        await addTask(task);
 
         // Act - Execute the query
         final query = GetTaskQuery(id: 'integration-test-1');
@@ -115,7 +126,7 @@ void main() {
         ];
 
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
 
         // Act - Execute the query
@@ -167,7 +178,7 @@ void main() {
         ];
 
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
 
         // Act - Execute the query with filter for completed tasks only
@@ -197,7 +208,7 @@ void main() {
         });
 
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
 
         // Act - Get first page
@@ -262,10 +273,10 @@ void main() {
             priority: EisenhowerPriority.urgentImportant,
             order: 'U');
 
-        await taskRepository.add(task1);
-        await taskRepository.add(task2);
-        await taskRepository.add(task3);
-        await taskRepository.add(task4);
+        await addTask(task1);
+        await addTask(task2);
+        await addTask(task3);
+        await addTask(task4);
 
         final query = GetListTasksQuery(
             pageIndex: 0,
@@ -291,7 +302,7 @@ void main() {
           Task(id: 'custom-a', title: 'C', createdDate: createdDate, parentTaskId: null, order: 'U'),
         ];
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
         final query = GetListTasksQuery(
           pageIndex: 0,
@@ -336,7 +347,7 @@ void main() {
               order: 'U'),
         ];
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
 
         // When
@@ -391,7 +402,7 @@ void main() {
               order: 'Y'),
         ];
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
         final updateOrder = UpdateTaskOrderCommandHandler(taskRepository);
 
@@ -457,7 +468,7 @@ void main() {
           Task(id: 'lower', title: 'lower', createdDate: DateTime.utc(2024, 1, 3), order: 'm'),
         ];
         for (final task in tasks) {
-          await taskRepository.add(task);
+          await addTask(task);
         }
         final updateOrder = UpdateTaskOrderCommandHandler(taskRepository);
 
