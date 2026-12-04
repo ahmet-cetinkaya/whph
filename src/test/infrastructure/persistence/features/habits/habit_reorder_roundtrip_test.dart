@@ -44,9 +44,20 @@ void main() {
     await database.close();
   });
 
+  /// `add` stamps created_date with the current time, which the database keeps
+  /// at whole-second precision: habits added around a second boundary would get
+  /// different dates and reorder the ties. Writing the intended date back keeps
+  /// the created_date tie-breaker the test means to exercise.
+  Future<void> insert(Habit habit) async {
+    final createdDate = habit.createdDate;
+    await repository.add(habit);
+    await (database.update(database.habitTable)..where((t) => t.id.equals(habit.id)))
+        .write(HabitTableCompanion(createdDate: Value(createdDate)));
+  }
+
   Future<void> seed(List<(String, String)> idsAndOrders) async {
     for (final (index, pair) in idsAndOrders.indexed) {
-      await repository.add(Habit(
+      await insert(Habit(
         id: pair.$1,
         // Distinct creation timestamps so the created_date tie-breaker is
         // deterministic rather than incidental.
@@ -151,7 +162,7 @@ void main() {
       Habit(id: 'a', createdDate: DateTime.utc(2024, 1, 1), name: 'a', description: '', order: 'U'),
       Habit(id: 'c', createdDate: DateTime.utc(2024, 1, 3), name: 'c', description: '', order: 'U'),
     ]) {
-      await repository.add(habit);
+      await insert(habit);
     }
 
     expect(await visibleOrder(), ['a', 'b', 'c', 'd']);
@@ -172,7 +183,7 @@ void main() {
       Habit(id: 'a', createdDate: DateTime.utc(2024, 1, 1), name: 'a', description: '', order: 'U'),
       Habit(id: 'c', createdDate: DateTime.utc(2024, 1, 3), name: 'c', description: '', order: 'U'),
     ]) {
-      await repository.add(habit);
+      await insert(habit);
     }
 
     expect(await visibleOrder(), ['a', 'b', 'c', 'd']);
