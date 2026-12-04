@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whph/core/application/features/sync/services/sync_ledger_mark_service.dart';
+import 'package:whph/core/application/features/sync/services/sync_startup_check_service.dart';
 import 'package:whph/infrastructure/shared/features/sync/file_sync_key_store.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
@@ -55,5 +56,40 @@ void main() {
     expect(await marks.flushWrittenWatermark(), isFalse);
     expect(await marks.flushWrittenWatermark(), isTrue);
     expect(await marks.flushWrittenWatermark(), isFalse, reason: 'nothing new to write');
+  });
+
+  group('restore detected at startup', () {
+    late List<String> warnings;
+
+    Future<SyncStartupAction> restoreAt({required int failedFlushes}) async {
+      await device.database.insertNote('n2', 'title n2');
+      final older = await device.snapshotDatabase('older');
+      await device.database.insertNote('n3', 'title n3');
+      await device.persistSentMark((await device.database.store.readVector())[await device.currentOrigin()]!);
+      await device.replaceDatabase(older);
+      keyStore = _FlakyKeyStore(device.keyDirectory, device.ledgerDirectory);
+      await keyStore.load();
+      keyStore.watermarkFailures = failedFlushes;
+      final marks = SyncLedgerMarkService(keyStore: keyStore, changeStore: device.database.store);
+      return SyncStartupCheckService(
+        membershipService: device.service,
+        keyStore: keyStore,
+        changeStore: device.database.store,
+        marks: marks,
+        warn: warnings.add,
+      ).run(deviceName: device.name, databaseCreatedThisLaunch: false);
+    }
+
+    setUp(() => warnings = []);
+
+    test('warns when the watermark flush failed', () async {
+      expect(await restoreAt(failedFlushes: 1), SyncStartupAction.restore);
+      expect(warnings, hasLength(1));
+    });
+
+    test('stays quiet when the watermark flush worked', () async {
+      expect(await restoreAt(failedFlushes: 0), SyncStartupAction.restore);
+      expect(warnings, isEmpty);
+    });
   });
 }
