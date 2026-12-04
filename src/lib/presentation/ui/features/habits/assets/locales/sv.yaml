@@ -136,7 +136,7 @@ habits:
       to: Till
       archived_note: "Arkiverat den:"
       archived_on: Arkiverad den
-      archived_warning: Statistiken visas upp till arkiveringsdatum. {startDate}
+      archived_warning: Statistiken visas upp till arkiveringsdatum. {startDate} - {archivedDate}
       completed: Slutförd
       last_month: Förra månaden
       last_week: Förra veckan
@@ -169,7 +169,7 @@ habits:
     target_frequency: Målfrekvens
     period_days: Periodlängd
     enable: Aktivera
-    goal_format: Målfomat
+    goal_format: "{count} gånger på {dayCount} dagar"
     settings: Inställningar
     current_goal: Nuvarande mål
     description: Beskrivning
