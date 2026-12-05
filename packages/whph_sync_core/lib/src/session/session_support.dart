@@ -15,6 +15,7 @@ import '../model/envelope.dart';
 import '../model/ids.dart';
 import '../model/manifest.dart';
 import '../protocol/messages.dart';
+import '../store/async_sync_store_port.dart';
 import '../store/replica_store.dart';
 import '../store/sync_store.dart';
 import 'session_result.dart';
@@ -67,6 +68,12 @@ final class OriginPlan {
   int scanned;
   int bound;
   bool done = false;
+
+  /// The read-ahead of the scan, kept between calls of the scan.
+  ScanWindow? window;
+
+  /// Whether other code may have run since [window] was read.
+  bool windowMayBeStale = true;
 
   /// Given up for this session: a superseded seq whose winner cannot be sent.
   bool stopped = false;

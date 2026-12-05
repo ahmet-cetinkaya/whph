@@ -36,7 +36,8 @@ class DriftEngineDevice {
       DriftAsyncSyncStore? store,
       ISyncPeerStatusStore? statusStore,
       ISyncUpgradeService? upgradeService,
-      SyncProgressTracker? progress}) {
+      SyncProgressTracker? progress,
+      SyncEngineConfig? config}) {
     final marks = SyncLedgerMarkService(keyStore: security.keyStore, changeStore: security.database.store);
     final startupCheck = SyncStartupCheckService(
         membershipService: security.service,
@@ -50,7 +51,7 @@ class DriftEngineDevice {
       store: store ?? DriftAsyncSyncStore(security.database.store),
       marks: marks,
       startupCheck: startupCheck,
-      config: SyncEngineConfig(delay: (_) async {}),
+      config: config ?? SyncEngineConfig(delay: (_) async {}),
       nowMs: nowMs,
       upgradeService: upgradeService,
     );

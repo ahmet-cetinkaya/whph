@@ -102,6 +102,22 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
       );
 
   @override
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count) async {
+    final entry = await nextOfOrigin(origin, afterSeq);
+    return ScanWindow(
+      cells: [if (entry.cell != null) entry.cell!],
+      held: [if (entry.held != null) entry.held!],
+      superseded: [if (entry.superseded != null) entry.superseded!],
+      cellsTruncated: entry.cell != null,
+      heldTruncated: entry.held != null,
+      supersededTruncated: entry.superseded != null,
+    );
+  }
+
+  @override
+  Future<bool> isWindowCurrent(ScanWindow window) async => false;
+
+  @override
   Future<List<String>> cellOrigins() async => store.cellOrigins.toList();
 
   @override

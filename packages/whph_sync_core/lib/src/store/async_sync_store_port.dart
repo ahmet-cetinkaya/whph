@@ -16,6 +16,52 @@ import 'sync_store.dart';
 /// [AsyncSyncStorePort.nextOfOrigin]).
 typedef OriginScanEntry = ({StoredCell? cell, HeldEnvelope? held, (int, CellKey)? superseded});
 
+/// A read-ahead of the send scan of one origin: the cells, held envelopes and
+/// superseded entries above a seq, each sorted by seq and read in one
+/// snapshot. A list is [truncated] when more items follow its last one; the
+/// window then answers only for seqs below that last item.
+final class ScanWindow {
+  ScanWindow({
+    required this.cells,
+    required this.held,
+    required this.superseded,
+    this.cellsTruncated = false,
+    this.heldTruncated = false,
+    this.supersededTruncated = false,
+    this.stamp,
+  });
+
+  final List<StoredCell> cells;
+  final List<HeldEnvelope> held;
+  final List<(int, CellKey)> superseded;
+  final bool cellsTruncated;
+  final bool heldTruncated;
+  final bool supersededTruncated;
+
+  /// Opaque store state the window was read at; see
+  /// [AsyncSyncStorePort.isWindowCurrent].
+  final Object? stamp;
+
+  /// What [AsyncSyncStorePort.nextOfOrigin] would return for [afterSeq], or
+  /// null when the window does not reach that far and must be read again.
+  OriginScanEntry? entryAfter(int afterSeq) {
+    final cell = _firstAfter(cells, (c) => c.record.originSeq, afterSeq, cellsTruncated);
+    final heldEnvelope = _firstAfter(held, (h) => h.seq, afterSeq, heldTruncated);
+    final entry = _firstAfter(superseded, (s) => s.$1, afterSeq, supersededTruncated);
+    if (cell == _exhausted || heldEnvelope == _exhausted || entry == _exhausted) return null;
+    return (cell: cell as StoredCell?, held: heldEnvelope as HeldEnvelope?, superseded: entry as (int, CellKey)?);
+  }
+
+  static const Object _exhausted = Object();
+
+  static Object? _firstAfter<T>(List<T> items, int Function(T) seqOf, int afterSeq, bool truncated) {
+    for (final item in items) {
+      if (seqOf(item) > afterSeq) return item;
+    }
+    return truncated ? _exhausted : null;
+  }
+}
+
 /// One verified remote change with the manifest that covers it.
 typedef RemoteItem = ({Change change, OriginManifest manifest});
 
@@ -52,6 +98,15 @@ abstract interface class AsyncSyncStorePort {
   /// them one by one: a concurrent held retry moves an item between the three
   /// and the scan would skip its seq.
   Future<OriginScanEntry> nextOfOrigin(String origin, int afterSeq);
+
+  /// Up to [count] items of each kind of [origin] above [afterSeq], read as
+  /// one consistent snapshot; the batched form of [nextOfOrigin]. A store
+  /// without a cheap change check may return a window of one item.
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count);
+
+  /// Whether nothing the store could return in [window] changed since it was
+  /// read. False when unsure.
+  Future<bool> isWindowCurrent(ScanWindow window);
 
   /// Origins of which at least one cell is stored.
   Future<List<String>> cellOrigins();

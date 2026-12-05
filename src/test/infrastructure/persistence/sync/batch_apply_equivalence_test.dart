@@ -22,6 +22,8 @@ import 'drift_sync_test_support.dart';
 int _envInt(String name, int fallback) => int.tryParse(Platform.environment[name] ?? '') ?? fallback;
 
 const String _failingContent = 'boom';
+const List<int> _scanWindowSizes = [2, 256];
+const int _scanWalkSteps = 4;
 
 /// The reference path of today's per-cell commit: every item through
 /// `applyRemote` and every held removal through `removeHeld`. The production
@@ -126,7 +128,43 @@ class _EquivalenceRun {
 
       // Compare database states of B1 and B2
       await _compareReceivers(batchIdx);
+      await _expectWindowsMatchNextOfOrigin(batchIdx);
     }
+  }
+
+  /// The send scan reads a window instead of one entry per position; for the
+  /// state this batch left on the receiver, both must show the same entries.
+  Future<void> _expectWindowsMatchNextOfOrigin(int batchIdx) async {
+    final store = DriftAsyncSyncStore(securityB2.database.store);
+    final origin = securityA.database.origin;
+    for (final windowSize in _scanWindowSizes) {
+      var position = 0;
+      for (var step = 0; step < _scanWalkSteps; step++) {
+        final window = await store.scanWindow(origin, position, windowSize);
+        final fromWindow = window.entryAfter(position)!;
+        final direct = await store.nextOfOrigin(origin, position);
+        expect(_describeEntry(fromWindow), _describeEntry(direct),
+            reason: 'seed $seed batch $batchIdx window $windowSize after $position');
+        final next = [fromWindow.cell?.record.originSeq, fromWindow.held?.seq, fromWindow.superseded?.$1]
+            .whereType<int>()
+            .fold<int?>(null, (lowest, seq) => lowest == null || seq < lowest ? seq : lowest);
+        if (next == null) break;
+        // The same window answers for the next position unless it ran out.
+        final reused = window.entryAfter(next);
+        if (reused != null) {
+          expect(_describeEntry(reused), _describeEntry(await store.nextOfOrigin(origin, next)),
+              reason: 'seed $seed batch $batchIdx reused window $windowSize after $next');
+        }
+        position = next;
+      }
+    }
+  }
+
+  String _describeEntry(OriginScanEntry entry) {
+    final cell = entry.cell;
+    final held = entry.held;
+    return '${cell == null ? null : '${cell.record.originSeq}/${cell.record.key}/${cell.record.clock}/${cell.manifest != null}'} '
+        '${held?.seq} ${entry.superseded}';
   }
 
   Future<bool> _syncPair(DriftEngineDevice sender, DriftEngineDevice receiver) async {

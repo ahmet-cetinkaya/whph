@@ -4,6 +4,25 @@ const String _noPeer = '';
 const String _unknownHeldKindClause = "kind = '$_heldKindUnknown'";
 const int _maxSeq = 0x7fffffffffffffff;
 
+/// See [DriftAsyncSyncStore._changeStamp].
+final class _ChangeStamp {
+  const _ChangeStamp(this.database, this.changes, this.dataVersion);
+
+  final GeneratedDatabase database;
+  final int changes;
+  final int dataVersion;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ChangeStamp &&
+      identical(other.database, database) &&
+      other.changes == changes &&
+      other.dataVersion == dataVersion;
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(database), changes, dataVersion);
+}
+
 /// Held positions removed per statement: two variables each, below SQLite's limit of 999.
 const int _removeHeldChunk = 400;
 
@@ -79,6 +98,106 @@ class DriftAsyncSyncStore implements AsyncSyncStorePort {
         held: await _nextHeld(origin, afterSeq),
         superseded: await nextSupersededOfOrigin(origin, afterSeq),
       ));
+
+  @override
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count) => _db.transaction(() async {
+        final manifests = <int, OriginManifest?>{};
+        final cells = await _windowCells(origin, afterSeq, count, manifests);
+        final held = await _heldWhere('origin_id = ? AND origin_seq > ? ORDER BY origin_seq LIMIT ?', [
+          origin,
+          afterSeq,
+          count,
+        ]);
+        final superseded = await _windowSuperseded(origin, afterSeq, count);
+        return ScanWindow(
+          cells: cells.items,
+          held: held,
+          superseded: superseded.items,
+          cellsTruncated: cells.truncated,
+          heldTruncated: held.length == count,
+          supersededTruncated: superseded.truncated,
+          stamp: await _changeStamp(),
+        );
+      });
+
+  @override
+  Future<bool> isWindowCurrent(ScanWindow window) async {
+    final stamp = window.stamp;
+    return stamp is _ChangeStamp && stamp == await _changeStamp();
+  }
+
+  /// What a connection can tell about writes made since: the changes made
+  /// through it (triggers included, replaced rows counted as inserts) and the
+  /// changes other connections committed. Kept in memory only: both counters
+  /// restart with a connection, so the stamp also names the database object.
+  Future<_ChangeStamp> _changeStamp() async {
+    final row = await _store
+        ._selectOne('SELECT total_changes() AS changes, (SELECT data_version FROM pragma_data_version) AS version');
+    return _ChangeStamp(_db, row!['changes'] as int, row['version'] as int);
+  }
+
+  /// The cells of [origin] above [afterSeq] that [nextCellOfOrigin] would
+  /// return one by one: stored cells and cells of an unknown table or column.
+  Future<({List<StoredCell> items, bool truncated})> _windowCells(
+      String origin, int afterSeq, int count, Map<int, OriginManifest?> manifests) async {
+    final clockRows = await _store._select(DriftSyncChangeStore.clockCellPageSql, [origin, afterSeq, _maxSeq, count]);
+    final batched = await _store._recordsOfClockRows(clockRows);
+    final known = <StoredCell>[];
+    for (var at = 0; at < clockRows.length; at++) {
+      // A row without a record is skipped; then the rows are read one by one
+      // to keep each record with its own row.
+      final record = batched.length == clockRows.length
+          ? batched[at]
+          : (await _store._recordsOfClockRows([clockRows[at]])).firstOrNull;
+      if (record == null) continue;
+      known.add(StoredCell(record,
+          recordedAt: clockRows[at]['recorded_at'] as int,
+          manifest: await _manifestCached(manifests, clockRows[at]['manifest_id'] as int?)));
+    }
+    final unknownRows = await _store._select(
+        "SELECT * FROM sync_held_cell WHERE $_unknownHeldKindClause AND origin_id = ? AND origin_seq > ? "
+        'ORDER BY origin_seq LIMIT ?',
+        [origin, afterSeq, count]);
+    final unknown = [for (final row in unknownRows) await _unknownStoredCell(row)];
+    final merged = [...known, ...unknown]..sort((a, b) => a.record.originSeq.compareTo(b.record.originSeq));
+    final truncated = clockRows.length == count || unknownRows.length == count;
+    if (!truncated) return (items: merged, truncated: false);
+    // A source that was cut at its last item says nothing beyond it.
+    var reach = _maxSeq;
+    if (clockRows.length == count) reach = math.min(reach, clockRows.last['seq'] as int);
+    if (unknownRows.length == count) reach = math.min(reach, unknown.last.record.originSeq);
+    return (
+      items: [
+        for (final cell in merged)
+          if (cell.record.originSeq <= reach) cell
+      ],
+      truncated: true
+    );
+  }
+
+  Future<OriginManifest?> _manifestCached(Map<int, OriginManifest?> cache, int? manifestId) async {
+    if (manifestId == null) return null;
+    if (cache.containsKey(manifestId)) return cache[manifestId];
+    return cache[manifestId] = await _manifestOf(manifestId);
+  }
+
+  /// The superseded entries of [origin] above [afterSeq]; stops, like
+  /// [nextSupersededOfOrigin], at an entry whose cell key cannot be resolved.
+  Future<({List<(int, CellKey)> items, bool truncated})> _windowSuperseded(
+      String origin, int afterSeq, int count) async {
+    final rows = await _store._select(
+        'SELECT s.origin_seq AS seq, s.clock_key AS clock_key FROM sync_superseded s '
+        'JOIN sync_intern o ON o.id = s.origin_id WHERE o.value = ? AND s.origin_seq > ? '
+        'ORDER BY s.origin_seq LIMIT ?',
+        [origin, afterSeq, count]);
+    final items = <(int, CellKey)>[];
+    for (final row in rows) {
+      final key = await _cellKeyOfClockKey(row['clock_key'] as int);
+      if (key == null) return (items: items, truncated: items.isNotEmpty);
+      items.add((row['seq'] as int, key));
+    }
+    return (items: items, truncated: rows.length == count);
+  }
 
   @override
   Future<List<String>> cellOrigins() async => [
