@@ -125,6 +125,11 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
       store.applyRemote(change, manifest, nowMs: nowMs);
 
   @override
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs}) async => [
+        for (final item in items) await applyRemote(item.change, item.manifest, nowMs: nowMs),
+      ];
+
+  @override
   Future<bool> advanceCursor(String origin, {required int fromSeq, required int toSeq}) async =>
       store.advanceCursor(origin, fromSeq: fromSeq, toSeq: toSeq);
 
@@ -145,6 +150,13 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
 
   @override
   Future<bool> removeHeld(String origin, int seq) async => store.removeHeld(origin, seq);
+
+  @override
+  Future<void> removeHeldAll(List<(String, int)> positions) async {
+    for (final (origin, seq) in positions) {
+      await removeHeld(origin, seq);
+    }
+  }
 
   @override
   Future<bool> isSuperseded(HeldEnvelope held) async => store.isSuperseded(held);

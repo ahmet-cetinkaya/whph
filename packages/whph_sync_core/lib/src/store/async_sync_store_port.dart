@@ -16,6 +16,9 @@ import 'sync_store.dart';
 /// [AsyncSyncStorePort.nextOfOrigin]).
 typedef OriginScanEntry = ({StoredCell? cell, HeldEnvelope? held, (int, CellKey)? superseded});
 
+/// One verified remote change with the manifest that covers it.
+typedef RemoteItem = ({Change change, OriginManifest manifest});
+
 abstract interface class AsyncSyncStorePort {
   // --- Local state ---------------------------------------------------------------
 
@@ -72,6 +75,11 @@ abstract interface class AsyncSyncStorePort {
   /// Applies one verified remote change (one savepoint on a database).
   Future<ApplyOutcome> applyRemote(Change change, OriginManifest manifest, {required int nowMs});
 
+  /// Applies [items] in order, each one isolated like [applyRemote], and
+  /// returns the outcomes in input order. A store may batch its lookups; the
+  /// results must equal applying the items one by one.
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs});
+
   /// Advances the cursor of [origin] for a committed declared range (D15).
   Future<bool> advanceCursor(String origin, {required int fromSeq, required int toSeq});
 
@@ -92,6 +100,10 @@ abstract interface class AsyncSyncStorePort {
   Future<void> putHeld(HeldEnvelope held);
 
   Future<bool> removeHeld(String origin, int seq);
+
+  /// Removes the held envelopes at [positions] (`(origin, seq)` pairs); same
+  /// effect as calling [removeHeld] for each one.
+  Future<void> removeHeldAll(List<(String, int)> positions);
 
   /// Whether a version at least as new as [held] is already stored.
   Future<bool> isSuperseded(HeldEnvelope held);

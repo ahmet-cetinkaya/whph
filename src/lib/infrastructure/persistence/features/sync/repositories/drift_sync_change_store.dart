@@ -83,6 +83,36 @@ class _ApplyContext {
   final Set<String> duplicateOrigins = {};
 }
 
+/// Lookups made while a received batch is applied (interned ids, `sync_row`
+/// ids, stored manifest ids) and the highest clock seen. Entries made by one
+/// item stay staged until its savepoint is released and are dropped when it
+/// rolls back, so a rolled back insert is never served from here.
+class _BatchLookups {
+  final Map<String, int> _committed = {};
+  final Map<String, int> _staged = {};
+  int _committedHlc = 0;
+  int _stagedHlc = 0;
+
+  int? find(String key) => _staged[key] ?? _committed[key];
+
+  void stage(String key, int id) => _staged[key] = id;
+
+  void noteHlc(int hlc) => _stagedHlc = math.max(_stagedHlc, hlc);
+
+  int get highestHlc => _committedHlc;
+
+  void commitStaged() {
+    _committed.addAll(_staged);
+    _committedHlc = math.max(_committedHlc, _stagedHlc);
+    discardStaged();
+  }
+
+  void discardStaged() {
+    _staged.clear();
+    _stagedHlc = 0;
+  }
+}
+
 class _TableShape {
   final Set<String> columns;
   final List<String> requiredColumns;
@@ -163,16 +193,29 @@ class DriftSyncChangeStore implements ISyncChangeStore {
 
   Future<void> _setApplyMode(int mode) => _exec('UPDATE sync_state SET apply_mode = ? WHERE id = ?', [mode, _stateId]);
 
+  /// Set while a received batch is applied; null otherwise.
+  _BatchLookups? _batchLookups;
+
   Future<int> _intern(int kind, String value) async {
+    final cacheKey = 'intern|$kind|$value';
+    final cached = _batchLookups?.find(cacheKey);
+    if (cached != null) return cached;
     await _exec('INSERT OR IGNORE INTO sync_intern (kind, value) VALUES (?, ?)', [kind, value]);
     final row = await _selectOne('SELECT id FROM sync_intern WHERE kind = ? AND value = ?', [kind, value]);
-    return row!['id'] as int;
+    final id = row!['id'] as int;
+    _batchLookups?.stage(cacheKey, id);
+    return id;
   }
 
   Future<int> _ensureRow(int tblId, String pk) async {
+    final cacheKey = 'row|$tblId|$pk';
+    final cached = _batchLookups?.find(cacheKey);
+    if (cached != null) return cached;
     await _exec('INSERT OR IGNORE INTO sync_row (tbl_id, pk) VALUES (?, ?)', [tblId, pk]);
     final row = await _selectOne('SELECT id FROM sync_row WHERE tbl_id = ? AND pk = ?', [tblId, pk]);
-    return row!['id'] as int;
+    final id = row!['id'] as int;
+    _batchLookups?.stage(cacheKey, id);
+    return id;
   }
 
   Future<_TableShape> _shapeOf(String table) async {
@@ -506,7 +549,15 @@ ON CONFLICT (key) DO UPDATE SET hlc = excluded.hlc, node_id = excluded.node_id, 
   origin_seq = excluded.origin_seq, manifest_id = NULL, tomb_value = excluded.tomb_value,
   cause_row_id = excluded.cause_row_id, recorded_at = excluded.recorded_at''',
         [clockKey, cell.clock, nodeId, originId, cell.originSeq, tombValue, causeRowId, _nowMs()]);
-    await _exec('UPDATE sync_state SET hlc = MAX(hlc, ?) WHERE id = ?', [cell.clock, _stateId]);
+    await _raiseHlcToCell(cell.clock);
+  }
+
+  /// Raises the stored clock to at least [hlc]. While a batch is applied the
+  /// write is deferred to one statement for the whole batch.
+  Future<void> _raiseHlcToCell(int hlc) async {
+    final lookups = _batchLookups;
+    if (lookups != null) return lookups.noteHlc(hlc);
+    await _exec('UPDATE sync_state SET hlc = MAX(hlc, ?) WHERE id = ?', [hlc, _stateId]);
   }
 
   // -- security rows (D7, D13) ------------------------------------------------
@@ -680,10 +731,15 @@ WHERE c.origin_id = (SELECT id FROM sync_intern WHERE kind = $internKindOrigin A
   }
 
   Future<int> _storedManifestId(OriginManifest manifest) async {
+    final cacheKey = 'manifest|${manifest.origin.hex}|${manifest.fromSeq}|${manifest.toSeq}';
+    final cached = _batchLookups?.find(cacheKey);
+    if (cached != null) return cached;
     final existing = await _selectOne(
         'SELECT manifest_id FROM sync_origin_batch WHERE origin_id = ? AND from_seq = ? AND to_seq = ?',
         [manifest.origin.hex, manifest.fromSeq, manifest.toSeq]);
-    return existing != null ? existing['manifest_id'] as int : _insertManifest(manifest);
+    final id = existing != null ? existing['manifest_id'] as int : await _insertManifest(manifest);
+    _batchLookups?.stage(cacheKey, id);
+    return id;
   }
 
   @override

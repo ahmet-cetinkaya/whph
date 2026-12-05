@@ -12,6 +12,7 @@ import 'dart:math';
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whph/infrastructure/persistence/features/sync/repositories/drift_sync_change_store.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_table_policy.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 import '../../shared/features/sync/drift_session_test_support.dart';
@@ -20,12 +21,25 @@ import 'drift_sync_test_support.dart';
 
 int _envInt(String name, int fallback) => int.tryParse(Platform.environment[name] ?? '') ?? fallback;
 
-/// Reference store wrapper enforcing per-cell applyRemote loop.
-/// Note: once DriftAsyncSyncStore gets applyRemoteBatch, this reference store
-/// must override applyRemoteBatch to force the per-cell applyRemote loop instead.
-/// Today, DriftAsyncSyncStore uses per-cell applyRemote directly.
+const String _failingContent = 'boom';
+
+/// The reference path of today's per-cell commit: every item through
+/// `applyRemote` and every held removal through `removeHeld`. The production
+/// store is the stock one with the batched methods.
 class ReferenceSyncStore extends DriftAsyncSyncStore {
   ReferenceSyncStore(super.store);
+
+  @override
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs}) async => [
+        for (final item in items) await applyRemote(item.change, item.manifest, nowMs: nowMs),
+      ];
+
+  @override
+  Future<void> removeHeldAll(List<(String, int)> positions) async {
+    for (final (origin, seq) in positions) {
+      await removeHeld(origin, seq);
+    }
+  }
 }
 
 class _EquivalenceRun {
@@ -68,6 +82,15 @@ class _EquivalenceRun {
 
     // Install write failure trigger on B1 and B2 for fail-note-id-%
     for (final db in [securityB1.database.db, securityB2.database.db]) {
+      await db.customStatement('''
+        CREATE TRIGGER fail_target_content_trigger
+        BEFORE INSERT ON note_table
+        FOR EACH ROW
+        WHEN NEW.content = '$_failingContent'
+        BEGIN
+          SELECT RAISE(ABORT, 'forced write failure for content');
+        END;
+      ''');
       await db.customStatement('''
         CREATE TRIGGER fail_target_note_trigger
         BEFORE INSERT ON note_table
@@ -142,6 +165,13 @@ class _EquivalenceRun {
       final failId = 'fail-note-id-$batchIdx';
       await devA.insertNote(failId, 'fail-title-$batchIdx');
       await devA.setTitle(failId, 'updated-fail-$batchIdx');
+    } else if (batchIdx % 7 == 3) {
+      // A cell that fails while it is the first to create its row, then a
+      // later cell of the same row: nothing the failed cell created may be
+      // reused by the later one.
+      final rowId = 'n_rollback_$batchIdx';
+      await devA.sql(
+          "INSERT INTO note_table (id, created_date, title, content) VALUES ('$rowId', 1, 'kept-$batchIdx', '$_failingContent')");
     } else if (batchIdx % 15 == 0) {
       await devA.sql(
           "INSERT INTO note_table (id, created_date, title, content) VALUES ('n_unknown_$batchIdx', 1, 'unknown', 'body')");
@@ -180,6 +210,7 @@ class _EquivalenceRun {
 
     // Compare sync tables exactly
     for (final table in [
+      'sync_row',
       'sync_clock',
       'sync_held_envelope',
       'sync_held_cell',
@@ -188,12 +219,44 @@ class _EquivalenceRun {
       'sync_intern',
       'sync_state'
     ]) {
-      final norm1 = await _loadAndNormalizeTable(securityB1.database, securityB1, table);
-      final norm2 = await _loadAndNormalizeTable(securityB2.database, securityB2, table);
+      final norm1 = await _logicalRows(
+          securityB1.database, table, await _loadAndNormalizeTable(securityB1.database, securityB1, table));
+      final norm2 = await _logicalRows(
+          securityB2.database, table, await _loadAndNormalizeTable(securityB2.database, securityB2, table));
 
       expect(norm1, norm2,
           reason: 'seed $seed batch $batchIdx table $table differs between B1 and B2:\nB1: $norm1\n\nB2: $norm2');
     }
+  }
+
+  /// Row ids and clock keys are internal and the per-cell path burns ids on
+  /// repeated lookups, so rows are compared by `(table, pk, column)` instead.
+  Future<List<Map<String, Object?>>> _logicalRows(
+      SyncTestDevice dev, String table, List<Map<String, Object?>> rows) async {
+    final memberIds = {securityB1.membership.memberId, securityB2.membership.memberId};
+    final rowNames = {
+      for (final row in await dev.rows('SELECT id, tbl_id, pk FROM sync_row'))
+        row['id'] as int: '${row['tbl_id']}|${memberIds.contains(row['pk']) ? 'RECEIVER_MEMBER' : row['pk']}',
+    };
+    String cellName(Object? key) => '${rowNames[(key as int) ~/ packedKeyFactor]}#${key % packedKeyFactor}';
+    final logical = switch (table) {
+      'sync_row' => [
+          for (final row in rows) {'row': rowNames[row['id']]},
+        ],
+      'sync_clock' => [
+          for (final row in rows)
+            {
+              ...row,
+              'key': cellName(row['key']),
+              'cause_row_id': row['cause_row_id'] == null ? null : rowNames[row['cause_row_id']],
+            },
+        ],
+      'sync_superseded' => [
+          for (final row in rows) {...row, 'clock_key': cellName(row['clock_key'])},
+        ],
+      _ => rows,
+    };
+    return logical..sort((a, b) => a.toString().compareTo(b.toString()));
   }
 
   Future<List<Map<String, Object?>>> _loadAndNormalizeTable(

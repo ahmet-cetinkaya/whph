@@ -4,6 +4,9 @@ const String _noPeer = '';
 const String _unknownHeldKindClause = "kind = '$_heldKindUnknown'";
 const int _maxSeq = 0x7fffffffffffffff;
 
+/// Held positions removed per statement: two variables each, below SQLite's limit of 999.
+const int _removeHeldChunk = 400;
+
 /// The cell-level store the async session engine runs over, served from the
 /// same tables and the same connection as [DriftSyncChangeStore] (T22e).
 ///
@@ -197,16 +200,35 @@ class DriftAsyncSyncStore implements AsyncSyncStorePort {
   Future<ApplyOutcome> applyRemote(Change change, OriginManifest manifest, {required int nowMs}) =>
       _inRemoteMode(() => _applyItem(change.toCellRecord(), manifest));
 
+  @override
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs}) => _inRemoteMode(() async {
+        final lookups = _store._batchLookups = _BatchLookups();
+        try {
+          final outcomes = <ApplyOutcome>[];
+          for (final item in items) {
+            outcomes.add(await _applyItem(item.change.toCellRecord(), item.manifest));
+          }
+          if (lookups.highestHlc > 0) {
+            await _store._exec('UPDATE sync_state SET hlc = MAX(hlc, ?) WHERE id = ?', [lookups.highestHlc, _stateId]);
+          }
+          return outcomes;
+        } finally {
+          _store._batchLookups = null;
+        }
+      });
+
   Future<ApplyOutcome> _applyItem(CellRecord record, OriginManifest manifest) async {
     await _store._exec('SAVEPOINT $_savepoint');
     try {
-      await _store._exec('UPDATE sync_state SET hlc = MAX(hlc, ?) WHERE id = ?', [record.clock, _stateId]);
+      await _store._raiseHlcToCell(record.clock);
       final outcome = await _store._applyCell(record, _batchContext ??= _ApplyContext());
       final result =
           outcome == _ItemOutcome.unchanged ? await _settleLoser(record) : await _settleWinner(record, manifest);
       await _store._exec('RELEASE $_savepoint');
+      _store._batchLookups?.commitStaged();
       return result;
     } catch (_) {
+      _store._batchLookups?.discardStaged();
       await _store._exec('ROLLBACK TO $_savepoint');
       await _store._exec('RELEASE $_savepoint');
       return ApplyOutcome.failed;
@@ -328,6 +350,17 @@ class DriftAsyncSyncStore implements AsyncSyncStorePort {
     final existed = await heldAt(origin, seq) != null;
     await _store._exec('DELETE FROM sync_held_envelope WHERE origin_id = ? AND origin_seq = ?', [origin, seq]);
     return existed;
+  }
+
+  @override
+  Future<void> removeHeldAll(List<(String, int)> positions) async {
+    for (var start = 0; start < positions.length; start += _removeHeldChunk) {
+      final chunk = positions.sublist(start, math.min(start + _removeHeldChunk, positions.length));
+      final pairs = List.filled(chunk.length, '(?, ?)').join(', ');
+      await _store._exec('DELETE FROM sync_held_envelope WHERE (origin_id, origin_seq) IN (VALUES $pairs)', [
+        for (final (origin, seq) in chunk) ...[origin, seq]
+      ]);
+    }
   }
 
   @override

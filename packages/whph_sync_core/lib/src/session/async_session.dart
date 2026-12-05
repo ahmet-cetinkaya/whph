@@ -986,10 +986,17 @@ final class AsyncSyncSession {
     final now = device.now();
     final securityTouched = await _store.inTransaction(() async {
       var touched = false;
+      final outcomes = (await _store.applyRemoteBatch([
+        for (final (_, decision) in decisions)
+          if (decision case ApplyDecision(:final change, :final manifest)) (change: change, manifest: manifest),
+      ], nowMs: now))
+          .iterator;
+      final committed = <(String, int)>[];
       for (final (envelope, decision) in decisions) {
         stats.envelopesReceived++;
-        touched |= await _commitDecision(envelope, decision, now);
+        touched |= await _commitDecision(envelope, decision, now, outcomes, committed);
       }
+      await _store.removeHeldAll(committed);
       for (final e in batch.ranges.entries) {
         // Ascending per origin ([ChangeBatchMessage.ranges]).
         for (final range in e.value) {
@@ -1006,21 +1013,26 @@ final class AsyncSyncSession {
 
   /// Commits one decided envelope of a received batch. Returns whether a
   /// security row changed.
-  Future<bool> _commitDecision(ChangeEnvelope envelope, SessionDecision decision, int now) async {
+  ///
+  /// [outcomes] yields the apply outcome of each [ApplyDecision] in order;
+  /// committed positions are collected in [committed] for one held removal.
+  Future<bool> _commitDecision(ChangeEnvelope envelope, SessionDecision decision, int now,
+      Iterator<ApplyOutcome> outcomes, List<(String, int)> committed) async {
     final origin = envelope.origin.hex;
     switch (decision) {
       case ApplyDecision(:final change, :final manifest):
-        switch (await _store.applyRemote(change, manifest, nowMs: now)) {
+        outcomes.moveNext();
+        switch (outcomes.current) {
           case ApplyOutcome.failed:
             await _holdFailed(envelope, manifest, now);
             return false;
           case ApplyOutcome.applied:
             stats.applied++;
-            await _markCommitted(origin, envelope.originSeq);
+            await _markCommitted(origin, envelope.originSeq, committed);
             return SecurityTables.contains(change.tbl);
           case ApplyOutcome.unchanged:
             stats.unchanged++;
-            await _markCommitted(origin, envelope.originSeq);
+            await _markCommitted(origin, envelope.originSeq, committed);
             return false;
         }
       case HoldDecision(:final reason, :final manifest, :final rejectedAs):
@@ -1047,8 +1059,8 @@ final class AsyncSyncSession {
     }
   }
 
-  Future<void> _markCommitted(String origin, int seq) async {
-    await _store.removeHeld(origin, seq);
+  Future<void> _markCommitted(String origin, int seq, List<(String, int)> committed) async {
+    committed.add((origin, seq));
     await _store.logCommit(origin, seq);
   }
 
