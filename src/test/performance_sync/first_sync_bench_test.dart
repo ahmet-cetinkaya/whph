@@ -65,12 +65,13 @@ void main() {
       report.addTime('run ${run + 1}', runs[run]);
     }
     report.addTime('median of $_runCount', median);
+    report.add('peak resident memory of the test process', formatMegabytes(ProcessInfo.maxRss));
     final cells = _noteCount * _cellsPerNote;
     final file = File(p.normalize(_reportPath));
     await file.parent.create(recursive: true);
     await file.writeAsString(report.toMarkdown('$_noteCount notes ($cells cells)'));
     // ignore: avoid_print
     print(
-        'BENCH $_noteCount notes ($cells cells): runs ${runs.map(formatSeconds).join(', ')}; median ${formatSeconds(median)}');
+        'BENCH $_noteCount notes ($cells cells): runs ${runs.map(formatSeconds).join(', ')}; median ${formatSeconds(median)}; peak memory ${formatMegabytes(ProcessInfo.maxRss)}');
   });
 }
