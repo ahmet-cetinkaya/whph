@@ -130,6 +130,12 @@ class DriftAsyncSyncStore implements AsyncSyncStorePort {
   /// through it (triggers included, replaced rows counted as inserts) and the
   /// changes other connections committed. Kept in memory only: both counters
   /// restart with a connection, so the stamp also names the database object.
+  ///
+  /// Both counters are per connection, so this is only sound while every read
+  /// of the stamp goes through the one background connection the app opens
+  /// (`NativeDatabase.createInBackground` in `drift_app_context.dart`). With a
+  /// read pool, stamps from two connections could match by chance. Always
+  /// compare the whole stamp, never one counter alone.
   Future<_ChangeStamp> _changeStamp() async {
     final row = await _store
         ._selectOne('SELECT total_changes() AS changes, (SELECT data_version FROM pragma_data_version) AS version');
