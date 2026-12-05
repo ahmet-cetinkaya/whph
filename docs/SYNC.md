@@ -320,15 +320,34 @@ Two runs exist. Do not mix their numbers.
 **Where the first-sync gate is judged.** The 10 minute gate for the first full
 sync of `large_usage` is judged on the two-device phone run, not on the
 headless loopback run. On desktop loopback the first sync is slower than 10
-minutes and stays a disclosed number: about 415 to 430 cells/s measured on a
-48,000-cell slice (12,000 notes), and about 23 minutes for the full fixture
-(about 657,000 cells, measured 2026-10-25). The loopback test does not gate CI:
-it carries the `perf-sync` tag and runs on demand. A profile of that run
-(2026-11-10) showed under 2 percent in crypto and wire work; the time is the
-receiver's per-cell apply (about 10 SQL statements per cell) and the sender's
-per-cell reads. Both devices share one isolate in that test, so it is not the
-product path. A bulk apply path that would bring desktop loopback under 10
-minutes is a separate project with its own spec (ACF-99).
+minutes and stays a disclosed number. After the batch apply and the windowed
+send scan (below), the full fixture (164,000 notes, 656,000 cells) takes about
+11 minutes on loopback (678 s, one run), down from about 28 minutes (1,706 s)
+on the same machine before the change. On the 24,000-cell bench
+(`src/test/performance_sync/first_sync_bench_test.dart`) the median went from
+about 54 s to about 19.5 s. Peak memory is unchanged (about 518 MiB in the large
+run). The loopback test does not gate CI: it carries the `perf-sync` tag and
+runs on demand. A profile of the earlier run (2026-11-10) showed under 2 percent
+in crypto and wire work; the time was the receiver's per-cell apply and the
+sender's per-cell reads. Both devices share one isolate in that test, so it is
+not the product path.
+
+**How the receiver applies a batch.** The receiver reads the clocks, rows and
+held cells of a whole received batch in a few statements, then applies each
+cell inside its own savepoint, so one failing cell is rolled back alone and the
+others commit. Rows and clocks written earlier in the batch are visible to
+later cells. The held cells removed by the batch are deleted in chunks. The
+result (rows, clocks, held cells, cursor, report counts) is the same as applying
+the cells one by one; a session-level equivalence test checks this.
+
+**How the sender reads its window.** The sender reads the next 256 cells of an
+origin in one windowed query instead of one query per cell. The window is kept
+between batches only while a change stamp says nothing was written since it was
+read. The stamp is the pair `(total_changes, data_version)` of the one
+background connection, plus the database identity. It is kept in memory only
+and always compared as a whole. A local edit, delete or replaced row changes
+the stamp, so an edited cell is never sent as its old version; the window is
+then read again.
 
 **Headless loopback run (this machine, desktop only).** Two `AppDatabase`
 devices with the real `LanSyncServer` and `LanSyncClient` on `127.0.0.1`.
