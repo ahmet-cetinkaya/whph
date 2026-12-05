@@ -5,7 +5,7 @@
 // Run: cd src && fvm flutter test --tags perf-sync test/performance_sync/first_sync_bench_test.dart
 // Writes: .agents/state/first-sync-speedup/reports/first-sync-bench.md
 @Tags(['perf-sync'])
-@Timeout(Duration(minutes: 30))
+@Timeout(Duration(hours: 3))
 library;
 
 import 'dart:io';
@@ -18,9 +18,11 @@ import '../integration/sync_acceptance/support2/lab.dart';
 import '../integration/sync_acceptance/support2/lan_support.dart';
 import 'perf_harness.dart';
 
-const int _noteCount = 6000;
+// FIRST_SYNC_BENCH_NOTES and FIRST_SYNC_BENCH_RUNS scale the run, e.g. 164,000
+// notes (about 657,000 cells) for the large dataset.
+final int _noteCount = int.tryParse(Platform.environment['FIRST_SYNC_BENCH_NOTES'] ?? '') ?? 6000;
 const int _cellsPerNote = 4;
-const int _runCount = 3;
+final int _runCount = int.tryParse(Platform.environment['FIRST_SYNC_BENCH_RUNS'] ?? '') ?? 3;
 const String _reportPath = '../.agents/state/first-sync-speedup/reports/first-sync-bench.md';
 
 Future<Duration> _firstSyncOnce() async {
