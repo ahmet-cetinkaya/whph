@@ -15,6 +15,8 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
+      - name: Test the message check
+        run: sh scripts/test-check-commit-msg.sh
       - name: Check commit messages, PR title and PR body
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -22,6 +24,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || git fetch --no-tags origin "$BASE_SHA"
           printf '%s\n' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
           sh scripts/check-commit-msg.sh --range "$BASE_SHA" "$HEAD_SHA" "$RUNNER_TEMP/pr-title.txt" "$RUNNER_TEMP/pr-body.txt"
