@@ -7,11 +7,31 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 /// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
 ///
 /// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
+/// `--handshake-interval-seconds` (default 10) and `--max-connections-per-source` (default 4) tune the per-address
+/// limits; they count the TCP peer address, so behind a reverse proxy every device shares one address.
 /// `--gen-key` prints a fresh static key (run once, keep it; the invitation
 /// fingerprint pins it, FR-121) and exits.
 Future<void> main(List<String> args) async {
   final parsed = _parseArgs(args);
   if (exitCode != 0) return;
+
+  if (parsed.healthcheck) {
+    final port = parsed.port ?? 8787;
+    try {
+      final client = HttpClient();
+      final request = await client.get('127.0.0.1', port, '/health');
+      final response = await request.close();
+      await response.drain();
+      client.close();
+      if (response.statusCode == 200) {
+        exit(0);
+      } else {
+        exit(1);
+      }
+    } on Object {
+      exit(1);
+    }
+  }
 
   if (parsed.printKey) {
     final pair = await X25519KeyPair.generate();
@@ -136,8 +156,21 @@ Future<void> main(List<String> args) async {
     credentials: RelayCredentials(staticKeyHex: staticKeyHex, tokens: tokens),
     stateDirectory: Directory(parsed.stateDir ?? 'relay-state'),
     port: parsed.port ?? 8787,
+    config: RelayConfig(
+      minSecondsBetweenHandshakesPerSource:
+          parsed.handshakeIntervalSeconds ?? const RelayConfig().minSecondsBetweenHandshakesPerSource,
+      maxConnectionsPerSource: parsed.maxConnectionsPerSource ?? const RelayConfig().maxConnectionsPerSource,
+    ),
   );
   await relay.start();
+  // As PID 1 in a container the process ignores SIGTERM unless it handles it, and `docker stop` then waits
+  // for its 10 s grace period and kills it.
+  for (final signal in [if (!Platform.isWindows) ProcessSignal.sigterm, ProcessSignal.sigint]) {
+    signal.watch().listen((_) async {
+      await relay.stop();
+      exit(0);
+    });
+  }
   stdout.writeln('whph-sync-relay listening on port ${relay.boundPort}');
   stdout.writeln('state directory: ${parsed.stateDir ?? 'relay-state'}');
   stdout.writeln(
@@ -151,6 +184,9 @@ final class _Args {
   String? staticKeyHex;
   String? staticKeyFile;
   bool printKey = false;
+  bool healthcheck = false;
+  int? handshakeIntervalSeconds;
+  int? maxConnectionsPerSource;
 }
 
 _Args _parseArgs(List<String> args) {
@@ -195,6 +231,22 @@ _Args _parseArgs(List<String> args) {
         out.staticKeyFile = args[++i];
       case '--gen-key':
         out.printKey = true;
+      case '--healthcheck':
+        out.healthcheck = true;
+      case '--handshake-interval-seconds':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --handshake-interval-seconds');
+          exitCode = 64;
+          return out;
+        }
+        out.handshakeIntervalSeconds = int.tryParse(args[++i]);
+      case '--max-connections-per-source':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --max-connections-per-source');
+          exitCode = 64;
+          return out;
+        }
+        out.maxConnectionsPerSource = int.tryParse(args[++i]);
       default:
         stderr.writeln('unknown argument $arg');
         exitCode = 64;
