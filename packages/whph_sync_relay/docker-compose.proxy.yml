@@ -1,0 +1,60 @@
+# The relay behind Caddy with TLS. Replace relay.example.com with your host name; its DNS record must point
+# at this machine, with ports 80 and 443 reachable, so Caddy can get a certificate.
+# Invitation: whph-relays://relay.example.com/<token-hex>#<relay-fingerprint-hex>
+services:
+  relay:
+    image: ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest
+    container_name: whph-sync-relay
+    restart: unless-stopped
+    # No published port: only Caddy reaches the relay. A published port would let outside clients in from
+    # the network gateway, beside the trusted proxy.
+    networks:
+      relay-net:
+        ipv4_address: 172.30.0.3
+    volumes:
+      - relay-state:/data/relay-state
+    secrets:
+      - static_key
+      - tokens_txt
+    command:
+      - "--port"
+      - "8787"
+      - "--state-dir"
+      - "/data/relay-state"
+      - "--token-file"
+      - "/run/secrets/tokens_txt"
+      - "--static-key-file"
+      - "/run/secrets/static_key"
+      # Read X-Forwarded-For only from Caddy's fixed address below.
+      - "--trusted-proxy"
+      - "172.30.0.2"
+
+  caddy:
+    image: caddy:2
+    container_name: whph-sync-relay-proxy
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "relay.example.com", "--to", "relay:8787"]
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      relay-net:
+        ipv4_address: 172.30.0.2
+    volumes:
+      - caddy-data:/data
+
+networks:
+  relay-net:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+volumes:
+  relay-state:
+  caddy-data:
+
+secrets:
+  static_key:
+    file: ./static.key
+  tokens_txt:
+    file: ./tokens.txt
