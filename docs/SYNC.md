@@ -332,9 +332,9 @@ in crypto and wire work; the time was the receiver's per-cell apply and the
 sender's per-cell reads. Both devices share one isolate in that test, so it is
 not the product path.
 
-**How the receiver applies a batch.** The receiver reads the clocks, rows and
-held cells of a whole received batch in a few statements, then applies each
-cell inside its own savepoint, so one failing cell is rolled back alone and the
+**How the receiver applies a batch.** The receiver looks up the clocks, rows and
+held cells of the batch once and keeps them for the rest of the batch, then
+applies each cell inside its own savepoint, so one failing cell is rolled back alone and the
 others commit. Rows and clocks written earlier in the batch are visible to
 later cells. The held cells removed by the batch are deleted in chunks. The
 result (rows, clocks, held cells, cursor, report counts) is the same as applying
