@@ -1,7 +1,7 @@
-// A store that lists a cell but cannot re-read it by key (the unknown-cell
-// fallback reverted, Efe's #324 mutation) must make the session fail, not
-// spin: the scan loop used to retry the same seq forever on microtasks, so
-// no timer, not even test timeouts, could fire.
+// A store that lists a cell but never shows it signed (signing does not take
+// effect in what the scan reads) must make the session fail, not spin: the
+// scan loop would otherwise retry the same seq forever on microtasks, so no
+// timer, not even test timeouts, could fire.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -13,15 +13,24 @@ import 'sync_security_test_support.dart';
 
 const Duration _sessionDeadline = Duration(seconds: 20);
 
-/// Lists every cell like the real store but never finds one by key.
+/// Lists every cell like the real store but without the manifest that signing attaches.
 class _UnreadableCellStore extends DriftAsyncSyncStore {
   _UnreadableCellStore(super.changeStore);
 
   @override
-  Future<StoredCell?> storedCell(CellKey key) async {
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count) async {
+    final window = await super.scanWindow(origin, afterSeq, count);
     // Yields so a session that keeps retrying lets the test timeout fire.
     await Future<void>.delayed(Duration.zero);
-    return null;
+    return ScanWindow(
+      cells: [for (final cell in window.cells) StoredCell(cell.record, recordedAt: cell.recordedAt)],
+      held: window.held,
+      superseded: window.superseded,
+      cellsTruncated: window.cellsTruncated,
+      heldTruncated: window.heldTruncated,
+      supersededTruncated: window.supersededTruncated,
+      stamp: window.stamp,
+    );
   }
 }
 
@@ -31,7 +40,7 @@ void main() {
   setUp(() async => scratch = await Directory.systemTemp.createTemp('sync-unreadable-'));
   tearDown(() => scratch.delete(recursive: true));
 
-  test('a cell that cannot be re-read by key fails the session instead of spinning', () async {
+  test('a cell that never shows as signed fails the session instead of spinning', () async {
     final sender = await DriftEngineDevice.open('A', scratch);
     final receiver = await DriftEngineDevice.open('B', scratch);
     addTearDown(sender.close);
