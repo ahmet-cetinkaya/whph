@@ -16,6 +16,55 @@ import 'sync_store.dart';
 /// [AsyncSyncStorePort.nextOfOrigin]).
 typedef OriginScanEntry = ({StoredCell? cell, HeldEnvelope? held, (int, CellKey)? superseded});
 
+/// A read-ahead of the send scan of one origin: the cells, held envelopes and
+/// superseded entries above a seq, each sorted by seq and read in one
+/// snapshot. A list is [truncated] when more items follow its last one; the
+/// window then answers only for seqs below that last item.
+final class ScanWindow {
+  ScanWindow({
+    required this.cells,
+    required this.held,
+    required this.superseded,
+    this.cellsTruncated = false,
+    this.heldTruncated = false,
+    this.supersededTruncated = false,
+    this.stamp,
+  });
+
+  final List<StoredCell> cells;
+  final List<HeldEnvelope> held;
+  final List<(int, CellKey)> superseded;
+  final bool cellsTruncated;
+  final bool heldTruncated;
+  final bool supersededTruncated;
+
+  /// Opaque store state the window was read at; see
+  /// [AsyncSyncStorePort.isWindowCurrent].
+  final Object? stamp;
+
+  /// What [AsyncSyncStorePort.nextOfOrigin] would return for [afterSeq], or
+  /// null when the window does not reach that far and must be read again.
+  OriginScanEntry? entryAfter(int afterSeq) {
+    final cell = _firstAfter(cells, (c) => c.record.originSeq, afterSeq, cellsTruncated);
+    final heldEnvelope = _firstAfter(held, (h) => h.seq, afterSeq, heldTruncated);
+    final entry = _firstAfter(superseded, (s) => s.$1, afterSeq, supersededTruncated);
+    if (cell == _exhausted || heldEnvelope == _exhausted || entry == _exhausted) return null;
+    return (cell: cell as StoredCell?, held: heldEnvelope as HeldEnvelope?, superseded: entry as (int, CellKey)?);
+  }
+
+  static const Object _exhausted = Object();
+
+  static Object? _firstAfter<T>(List<T> items, int Function(T) seqOf, int afterSeq, bool truncated) {
+    for (final item in items) {
+      if (seqOf(item) > afterSeq) return item;
+    }
+    return truncated ? _exhausted : null;
+  }
+}
+
+/// One verified remote change with the manifest that covers it.
+typedef RemoteItem = ({Change change, OriginManifest manifest});
+
 abstract interface class AsyncSyncStorePort {
   // --- Local state ---------------------------------------------------------------
 
@@ -50,6 +99,15 @@ abstract interface class AsyncSyncStorePort {
   /// and the scan would skip its seq.
   Future<OriginScanEntry> nextOfOrigin(String origin, int afterSeq);
 
+  /// Up to [count] items of each kind of [origin] above [afterSeq], read as
+  /// one consistent snapshot; the batched form of [nextOfOrigin]. A store
+  /// without a cheap change check may return a window of one item.
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count);
+
+  /// Whether nothing the store could return in [window] changed since it was
+  /// read. False when unsure.
+  Future<bool> isWindowCurrent(ScanWindow window);
+
   /// Origins of which at least one cell is stored.
   Future<List<String>> cellOrigins();
 
@@ -72,6 +130,11 @@ abstract interface class AsyncSyncStorePort {
   /// Applies one verified remote change (one savepoint on a database).
   Future<ApplyOutcome> applyRemote(Change change, OriginManifest manifest, {required int nowMs});
 
+  /// Applies [items] in order, each one isolated like [applyRemote], and
+  /// returns the outcomes in input order. A store may batch its lookups; the
+  /// results must equal applying the items one by one.
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs});
+
   /// Advances the cursor of [origin] for a committed declared range (D15).
   Future<bool> advanceCursor(String origin, {required int fromSeq, required int toSeq});
 
@@ -92,6 +155,10 @@ abstract interface class AsyncSyncStorePort {
   Future<void> putHeld(HeldEnvelope held);
 
   Future<bool> removeHeld(String origin, int seq);
+
+  /// Removes the held envelopes at [positions] (`(origin, seq)` pairs); same
+  /// effect as calling [removeHeld] for each one.
+  Future<void> removeHeldAll(List<(String, int)> positions);
 
   /// Whether a version at least as new as [held] is already stored.
   Future<bool> isSuperseded(HeldEnvelope held);

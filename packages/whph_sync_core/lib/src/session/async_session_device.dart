@@ -102,6 +102,22 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
       );
 
   @override
+  Future<ScanWindow> scanWindow(String origin, int afterSeq, int count) async {
+    final entry = await nextOfOrigin(origin, afterSeq);
+    return ScanWindow(
+      cells: [if (entry.cell != null) entry.cell!],
+      held: [if (entry.held != null) entry.held!],
+      superseded: [if (entry.superseded != null) entry.superseded!],
+      cellsTruncated: entry.cell != null,
+      heldTruncated: entry.held != null,
+      supersededTruncated: entry.superseded != null,
+    );
+  }
+
+  @override
+  Future<bool> isWindowCurrent(ScanWindow window) async => false;
+
+  @override
   Future<List<String>> cellOrigins() async => store.cellOrigins.toList();
 
   @override
@@ -125,6 +141,11 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
       store.applyRemote(change, manifest, nowMs: nowMs);
 
   @override
+  Future<List<ApplyOutcome>> applyRemoteBatch(List<RemoteItem> items, {required int nowMs}) async => [
+        for (final item in items) await applyRemote(item.change, item.manifest, nowMs: nowMs),
+      ];
+
+  @override
   Future<bool> advanceCursor(String origin, {required int fromSeq, required int toSeq}) async =>
       store.advanceCursor(origin, fromSeq: fromSeq, toSeq: toSeq);
 
@@ -145,6 +166,13 @@ final class InMemoryAsyncSyncStore implements AsyncSyncStorePort {
 
   @override
   Future<bool> removeHeld(String origin, int seq) async => store.removeHeld(origin, seq);
+
+  @override
+  Future<void> removeHeldAll(List<(String, int)> positions) async {
+    for (final (origin, seq) in positions) {
+      await removeHeld(origin, seq);
+    }
+  }
 
   @override
   Future<bool> isSuperseded(HeldEnvelope held) async => store.isSuperseded(held);

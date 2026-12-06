@@ -41,6 +41,9 @@ import 'transport.dart';
 /// always above zero.
 typedef SessionProgressCallback = void Function(int processed, int total);
 
+/// Items of each kind the send scan reads ahead at once; one batch holds this many changes.
+const int _scanWindowSize = 256;
+
 /// One side of one sync session (see the library documentation).
 final class AsyncSyncSession {
   AsyncSyncSession(
@@ -687,9 +690,10 @@ final class AsyncSyncSession {
   /// ([BatchDraft.full]) or the origin is given up for this session
   /// ([OriginPlan.stopped]).
   Future<void> _scanPlan(OriginPlan plan, BatchDraft draft) async {
-    int? rereadMissSeq;
+    int? signedSeq;
+    plan.windowMayBeStale = true;
     while (true) {
-      final (:cell, :held, :superseded) = await _store.nextOfOrigin(plan.origin, plan.scanned);
+      final (:cell, :held, :superseded) = await _nextScanEntry(plan);
       final cellSeq = cell?.record.originSeq;
       final heldSeq = held?.seq;
       final useCell = cellSeq != null && (heldSeq == null || cellSeq <= heldSeq);
@@ -702,6 +706,7 @@ final class AsyncSyncSession {
         return;
       }
       if (!liveFirst) {
+        plan.windowMayBeStale = true;
         if (!await _passSuperseded(plan, draft, seq, superseded!.$2)) return;
         continue;
       }
@@ -723,28 +728,39 @@ final class AsyncSyncSession {
         return;
       }
       if (useCell) {
-        if (cell!.manifest == null) await _signOwnThrough(seq, plan.bound);
-        final current = await _store.storedCell(cell.record.key);
-        // Superseded while signing: the next pass handles its seq as
-        // superseded.
-        if (current == null || !sameVersion(current.record, cell.record)) {
-          // One retry covers a cell superseded while signing. A second miss
-          // for the same seq means the store cannot re-read what it just
-          // listed; looping again would spin without ever yielding to timers.
-          if (rereadMissSeq == seq) {
-            throw StateError('cell $seq of ${plan.origin} cannot be re-read by key');
-          }
-          rereadMissSeq = seq;
+        final signedBy = cell!.manifest;
+        if (signedBy == null) {
+          // Signing writes manifests, and the cell may be superseded while it
+          // runs: read the window again and handle the seq as it then is.
+          if (signedSeq == seq) throw StateError('own origin switched during the session');
+          signedSeq = seq;
+          await _signOwnThrough(seq, plan.bound);
+          plan.window = null;
           continue;
         }
-        final signedBy = current.manifest ?? (throw StateError('own origin switched during the session'));
-        draft.add(signedBy, _seal(current.record), estimateCell(current.record), origin: plan.origin, seq: seq);
+        draft.add(signedBy, _seal(cell.record), estimateCell(cell.record), origin: plan.origin, seq: seq);
       } else {
         draft.add(held!.manifest, held.envelope, size, origin: plan.origin, seq: seq);
         stats.heldRelayed++;
       }
       plan.scanned = seq;
     }
+  }
+
+  /// The next cell, held envelope and superseded entry of [plan] above its
+  /// scan position, from the read-ahead window while nothing it was read from
+  /// changed, otherwise from a new window.
+  Future<OriginScanEntry> _nextScanEntry(OriginPlan plan) async {
+    var window = plan.window;
+    if (window != null && plan.windowMayBeStale && !await _store.isWindowCurrent(window)) window = null;
+    var entry = window?.entryAfter(plan.scanned);
+    if (entry == null) {
+      window = await _store.scanWindow(plan.origin, plan.scanned, _scanWindowSize);
+      entry = window.entryAfter(plan.scanned);
+    }
+    plan.window = window;
+    plan.windowMayBeStale = false;
+    return entry!;
   }
 
   /// Debug oracle (F5): every superseded seq inside a declared range of [draft]
@@ -986,10 +1002,17 @@ final class AsyncSyncSession {
     final now = device.now();
     final securityTouched = await _store.inTransaction(() async {
       var touched = false;
+      final outcomes = (await _store.applyRemoteBatch([
+        for (final (_, decision) in decisions)
+          if (decision case ApplyDecision(:final change, :final manifest)) (change: change, manifest: manifest),
+      ], nowMs: now))
+          .iterator;
+      final committed = <(String, int)>[];
       for (final (envelope, decision) in decisions) {
         stats.envelopesReceived++;
-        touched |= await _commitDecision(envelope, decision, now);
+        touched |= await _commitDecision(envelope, decision, now, outcomes, committed);
       }
+      await _store.removeHeldAll(committed);
       for (final e in batch.ranges.entries) {
         // Ascending per origin ([ChangeBatchMessage.ranges]).
         for (final range in e.value) {
@@ -1006,21 +1029,26 @@ final class AsyncSyncSession {
 
   /// Commits one decided envelope of a received batch. Returns whether a
   /// security row changed.
-  Future<bool> _commitDecision(ChangeEnvelope envelope, SessionDecision decision, int now) async {
+  ///
+  /// [outcomes] yields the apply outcome of each [ApplyDecision] in order;
+  /// committed positions are collected in [committed] for one held removal.
+  Future<bool> _commitDecision(ChangeEnvelope envelope, SessionDecision decision, int now,
+      Iterator<ApplyOutcome> outcomes, List<(String, int)> committed) async {
     final origin = envelope.origin.hex;
     switch (decision) {
       case ApplyDecision(:final change, :final manifest):
-        switch (await _store.applyRemote(change, manifest, nowMs: now)) {
+        outcomes.moveNext();
+        switch (outcomes.current) {
           case ApplyOutcome.failed:
             await _holdFailed(envelope, manifest, now);
             return false;
           case ApplyOutcome.applied:
             stats.applied++;
-            await _markCommitted(origin, envelope.originSeq);
+            await _markCommitted(origin, envelope.originSeq, committed);
             return SecurityTables.contains(change.tbl);
           case ApplyOutcome.unchanged:
             stats.unchanged++;
-            await _markCommitted(origin, envelope.originSeq);
+            await _markCommitted(origin, envelope.originSeq, committed);
             return false;
         }
       case HoldDecision(:final reason, :final manifest, :final rejectedAs):
@@ -1047,8 +1075,8 @@ final class AsyncSyncSession {
     }
   }
 
-  Future<void> _markCommitted(String origin, int seq) async {
-    await _store.removeHeld(origin, seq);
+  Future<void> _markCommitted(String origin, int seq, List<(String, int)> committed) async {
+    committed.add((origin, seq));
     await _store.logCommit(origin, seq);
   }
 

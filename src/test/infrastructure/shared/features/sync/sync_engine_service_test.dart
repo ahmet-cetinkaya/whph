@@ -213,8 +213,15 @@ void main() {
     addTearDown(a.close);
     final b = await openPaired('B', inviter: a);
     var failWrites = false;
-    final failing = await _withSentMarkFailure(a.security, () => failWrites);
-    final deviceA = DriftEngineDevice.over(failing);
+    late final DriftEngineDevice deviceA;
+    // Once the ledger write has failed nothing more is committed, so the write fails only after the
+    // incoming note has landed; otherwise the outcome depends on which side of the session is faster.
+    final failing = await _withSentMarkFailure(a.security, () => failWrites, beforeFailing: () async {
+      for (var poll = 0; poll < _incomingWaitPolls && !(await noteTitles(deviceA)).contains('in-1'); poll++) {
+        await Future<void>.delayed(_incomingWaitStep);
+      }
+    });
+    deviceA = DriftEngineDevice.over(failing);
     final fixture = await EngineFixture.create(deviceA, b);
     expect((await fixture.syncOnce()).result, isA<SessionComplete>());
     final firstSuccess = (await fixture.lastSuccess())!;
@@ -388,13 +395,22 @@ BEGIN SELECT RAISE(ABORT, 'poison'); END''');
 
 /// [device] with a key store whose writes of a raised sent mark fail while
 /// [shouldFail] is true; every other write goes through.
-Future<SecurityDevice> _withSentMarkFailure(SecurityDevice device, bool Function() shouldFail) async {
+const Duration _incomingWaitStep = Duration(milliseconds: 50);
+const int _incomingWaitPolls = 200;
+
+Future<SecurityDevice> _withSentMarkFailure(
+  SecurityDevice device,
+  bool Function() shouldFail, {
+  Future<void> Function()? beforeFailing,
+}) async {
   late FileSyncKeyStore keyStore;
   keyStore = FileSyncKeyStore(
     keyDirectory: Directory('${device.root.path}/data'),
     ledgerDirectory: Directory('${device.root.path}/state'),
     writer: OwnerOnlyAtomicWriter(beforeRename: (temporaryPath) async {
-      if (shouldFail() && _raisesSentMark(temporaryPath, keyStore)) throw StateError('simulated ledger failure');
+      if (!shouldFail() || !_raisesSentMark(temporaryPath, keyStore)) return;
+      await beforeFailing?.call();
+      throw StateError('simulated ledger failure');
     }),
   );
   device.keyStore = keyStore;
