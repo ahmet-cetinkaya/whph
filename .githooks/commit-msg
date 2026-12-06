@@ -1,0 +1,3 @@
+#!/bin/sh
+# Git commit-msg hook: install with scripts/install-git-hooks.sh
+exec sh "$(git rev-parse --show-toplevel)/scripts/check-commit-msg.sh" "$1"
