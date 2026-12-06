@@ -325,7 +325,7 @@ send scan (below), the full fixture (164,000 notes, 656,000 cells) takes about
 11 minutes on loopback (678 s, one run), down from about 28 minutes (1,706 s)
 on the same machine before the change. On the 24,000-cell bench
 (`src/test/performance_sync/first_sync_bench_test.dart`) the median went from
-about 54 s to about 19.5 s. Peak memory is unchanged (about 518 MiB in the large
+about 54 s to about 22 s (median of 6 runs). Peak memory is unchanged (about 518 MiB in the large
 run). The loopback test does not gate CI: it carries the `perf-sync` tag and
 runs on demand. A profile of the earlier run (2026-11-10) showed under 2 percent
 in crypto and wire work; the time was the receiver's per-cell apply and the
