@@ -117,45 +117,84 @@ oldest-first eviction, 32 members per token, dormant group marked after
   (FR-122 residual risk).
 - Restart or wipe: see "What is stored".
 
-## Connecting through a reverse proxy, and what TLS does here
+## Connecting through a reverse proxy with TLS
 
-The invitation is `whph-relay://<host>:<port>/<token>#<fingerprint>` and the app turns it into a plain
-`ws://<host>:<port>` address. The app does not offer `wss://` for invitations today, so a TLS-terminating
-proxy cannot be used with an invitation. This is safe: the sync stream is encrypted and authenticated end
-to end with Noise, the client pins the relay's key fingerprint, and the token is sent inside the encrypted
-channel. TLS would add nothing the relay depends on. Expose the relay port itself (LAN, a VPN such as
-WireGuard, or a router port forward) and put the real host name or address in the invitation.
+The relay itself speaks plain WebSocket. There are two kinds of invitation:
 
-If you still put a plain proxy in front (for a shared port or for logging), these configurations were
-tested over `http`, with a relay container behind each and the container end-to-end suite run through it:
+- `whph-relay://<host>:<port>/<token>#<fingerprint>` becomes `ws://<host>:<port>`. Use it when the
+  devices reach the relay port itself (LAN, a VPN such as WireGuard, or a router port forward).
+- `whph-relays://<host>[:<port>]/<token>#<fingerprint>` becomes `wss://<host>:<port>` (port 443 when none
+  is given). Use it when a reverse proxy such as Caddy or nginx terminates TLS in front of the relay. The
+  device must trust the proxy's certificate (a public one, for example from Let's Encrypt). App versions
+  without `whph-relays` support refuse this invitation.
+
+TLS is an extra layer. The sync stream is still encrypted and authenticated end to end with Noise, the
+device still pins the relay's key fingerprint, and the token is still sent only inside the Noise channel,
+so a proxy that is compromised cannot read the data or capture the token.
+
+The proxy forwards the WebSocket upgrade on `/sync` to the relay. With Caddy (it gets and renews the
+certificate itself):
 
 ```caddyfile
-:80 {
+relay.example.com {
   reverse_proxy relay:8787
 }
 ```
 
+With nginx:
+
 ```nginx
 map $http_upgrade $connection_upgrade { default upgrade; '' close; }
 server {
-  listen 80;
+  listen 443 ssl;
+  server_name relay.example.com;
+  ssl_certificate     /etc/nginx/certs/relay.example.com.crt;
+  ssl_certificate_key /etc/nginx/certs/relay.example.com.key;
   location / {
     proxy_pass http://relay:8787;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_read_timeout 3600s;
     proxy_send_timeout 3600s;
   }
 }
 ```
 
-nginx needs the long timeouts because a session can last 15 minutes; Caddy needs nothing extra.
+nginx needs the long timeouts because a session can last 15 minutes; Caddy needs nothing extra and sets
+`X-Forwarded-For` by default. The invitation for both is `whph-relays://relay.example.com/<token>#<fingerprint>`.
 
-**Per-address limits behind a proxy.** The relay limits connections by the TCP address it sees, not by
-`X-Forwarded-For`. It admits one handshake per 10 seconds and 4 connections per address. Behind a proxy
-every device shares the proxy's address, so a second device that connects within 10 seconds gets HTTP 429
-and must retry. Raise the limits for such a setup:
+`docker-compose.proxy.yml` is a complete example: Caddy with TLS in front of the relay, the relay port not
+published, and the relay trusting only Caddy's fixed address.
+
+### Per-address limits behind a proxy
+
+The relay admits one handshake per 10 seconds and 4 connections per client address. By default the client
+address is the TCP peer. Behind a proxy every device then has the proxy's address and shares one budget,
+so a second device that connects within 10 seconds gets HTTP 429.
+
+`--trusted-proxy` fixes this. It takes a comma-separated list of addresses or CIDR ranges:
+
+```sh
+relay ... --trusted-proxy 172.30.0.2
+```
+
+When the TCP peer is in that list, the relay reads `X-Forwarded-For` and counts the connection against the
+rightmost address in it that is not itself a trusted proxy. Each proxy appends the address it received the
+request from, so anything a client wrote in the header itself is to the left of that address and is never
+read. When the TCP peer is not in the list, the header is ignored. Without the option the header is never
+read. When the header is missing or holds something that is not an address, the proxy's address is used.
+The limit of 16 connections in total still applies to all clients together.
+
+List only your proxies. Any host in the list can claim any client address, so:
+
+- Do not list a whole Docker network or a LAN range when other hosts can reach the relay from it. Give the
+  proxy a fixed address, as `docker-compose.proxy.yml` does, and list only that address.
+- Do not publish the relay port when you trust a proxy. With Docker's port mapping, outside clients can
+  reach the relay from the network's gateway address, and that address must not be in the list.
+
+Without a trusted proxy you can raise the shared limits instead:
 
 ```sh
 relay ... --handshake-interval-seconds 1 --max-connections-per-source 16

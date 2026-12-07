@@ -9,7 +9,9 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 /// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
 /// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off) and `--max-connections-per-source`
 /// (default 4) tune the per-address limits; they count the TCP peer address, so behind a reverse proxy every device
-/// shares one address. `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
+/// shares one address unless `--trusted-proxy 172.16.0.0/12,::1` lists the proxies (addresses or CIDR ranges,
+/// comma-separated) whose `X-Forwarded-For` header names the client. Without it the header is never read.
+/// `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
 /// `--gen-key` prints a fresh static key (run once, keep it; the invitation
 /// fingerprint pins it, FR-121) and exits.
 Future<void> main(List<String> args) async {
@@ -70,7 +72,8 @@ Future<void> main(List<String> args) async {
         final mode = stat.mode & 0x1FF;
         if ((mode & 0x038) != 0 || (mode & 0x007) != 0) {
           stderr.writeln(
-              'security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})');
+            'security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})',
+          );
           exitCode = 77;
           return;
         }
@@ -92,7 +95,8 @@ Future<void> main(List<String> args) async {
 
   if (staticKeyHex == null || staticKeyHex.isEmpty) {
     stderr.writeln(
-        'missing static key: specify --static-key-file or WHPH_RELAY_STATIC_KEY env var (generate one with --gen-key)');
+      'missing static key: specify --static-key-file or WHPH_RELAY_STATIC_KEY env var (generate one with --gen-key)',
+    );
     exitCode = 64;
     return;
   }
@@ -161,6 +165,7 @@ Future<void> main(List<String> args) async {
       minSecondsBetweenHandshakesPerSource:
           parsed.handshakeIntervalSeconds ?? const RelayConfig().minSecondsBetweenHandshakesPerSource,
       maxConnectionsPerSource: parsed.maxConnectionsPerSource ?? const RelayConfig().maxConnectionsPerSource,
+      trustedProxies: parsed.trustedProxies,
     ),
   );
   await relay.start();
@@ -174,8 +179,10 @@ Future<void> main(List<String> args) async {
   }
   stdout.writeln('whph-sync-relay listening on port ${relay.boundPort}');
   stdout.writeln('state directory: ${parsed.stateDir ?? 'relay-state'}');
+  if (parsed.trustedProxies.isNotEmpty) stdout.writeln('trusted proxies: ${parsed.trustedProxies.join(', ')}');
   stdout.writeln(
-      'fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}');
+    'fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}',
+  );
 }
 
 final class _Args {
@@ -188,6 +195,7 @@ final class _Args {
   bool healthcheck = false;
   int? handshakeIntervalSeconds;
   int? maxConnectionsPerSource;
+  List<ProxyRange> trustedProxies = const [];
 }
 
 _Args _parseArgs(List<String> args) {
@@ -239,6 +247,19 @@ _Args _parseArgs(List<String> args) {
         final value = _intValue(args, i++, 1, null);
         if (value == null) return out;
         out.maxConnectionsPerSource = value;
+      case '--trusted-proxy':
+        if (i + 1 >= args.length) {
+          stderr.writeln('missing value for --trusted-proxy');
+          exitCode = 64;
+          return out;
+        }
+        try {
+          out.trustedProxies = ProxyRange.parseList(args[++i]);
+        } on FormatException catch (e) {
+          stderr.writeln('invalid --trusted-proxy: ${e.message}');
+          exitCode = 64;
+          return out;
+        }
       default:
         stderr.writeln('unknown argument $arg');
         exitCode = 64;

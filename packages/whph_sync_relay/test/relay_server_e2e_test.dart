@@ -500,6 +500,54 @@ void main() {
     expect(log.isDormantNoted, isTrue);
   });
 
+  group('handshake pacing behind a reverse proxy', () {
+    const pacedConfig = RelayConfig(minSecondsBetweenHandshakesPerSource: 60);
+    final openSockets = <WebSocket>[];
+
+    tearDown(() async {
+      for (final socket in openSockets) {
+        await socket.close();
+      }
+      openSockets.clear();
+    });
+
+    Future<void> upgrade(String forwardedFor) async {
+      final socket = await WebSocket.connect(
+        'ws://127.0.0.1:${relay.boundPort}/sync',
+        headers: {'X-Forwarded-For': forwardedFor},
+      );
+      openSockets.add(socket);
+    }
+
+    Matcher refusedForPacing() => throwsA(isA<WebSocketException>());
+
+    test('a forwarded address from an untrusted peer is ignored', () async {
+      await startRelay(config: pacedConfig);
+      await upgrade('198.51.100.1');
+
+      await expectLater(upgrade('198.51.100.2'), refusedForPacing(), reason: 'both count as 127.0.0.1');
+      expect(logLines, contains('refused reason=handshake-pacing'));
+    });
+
+    test('a trusted proxy keeps clients apart by their forwarded address', () async {
+      await startRelay(
+        config: RelayConfig(
+          minSecondsBetweenHandshakesPerSource: 60,
+          trustedProxies: ProxyRange.parseList('127.0.0.1'),
+        ),
+      );
+      await upgrade('198.51.100.1');
+      await upgrade('198.51.100.2');
+
+      await expectLater(upgrade('198.51.100.1'), refusedForPacing(), reason: 'the same client again');
+      await expectLater(
+        upgrade('192.0.2.66, 198.51.100.2'),
+        refusedForPacing(),
+        reason: 'a hop the client wrote itself does not make a new client',
+      );
+    });
+  });
+
   test('IPv6 sources are paced by their /64 prefix', () {
     expect(pacingKeyOf('2001:db8:1:2:3:4:5:6'), pacingKeyOf('2001:db8:1:2:ff:ff:ff:ff'));
     expect(pacingKeyOf('2001:db8:3:4:3:4:5:6'), isNot(pacingKeyOf('2001:db8:1:2:3:4:5:6')));

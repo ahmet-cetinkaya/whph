@@ -11,6 +11,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 import 'group_log.dart';
 import 'owner_only.dart';
 import 'relay_config.dart';
+import 'trusted_proxy.dart';
 import 'web_socket_transport.dart';
 
 /// Receives one log line: a reason category plus counts, never tokens, keys
@@ -122,8 +123,7 @@ final class RelayServer {
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
-    final rawSource = request.connectionInfo?.remoteAddress.address ?? '';
-    final source = pacingKeyOf(rawSource);
+    final source = _sourceOf(request);
     try {
       if (request.uri.path == '/health') {
         request.response.statusCode = HttpStatus.ok;
@@ -150,6 +150,15 @@ final class RelayServer {
     } on Object catch (e) {
       _log('connection-error type=${e.runtimeType}');
     }
+  }
+
+  /// The key the per-source limits count [request] against: its TCP peer, or
+  /// the forwarded client when the peer is a trusted proxy.
+  String _sourceOf(HttpRequest request) {
+    final peer = request.connectionInfo?.remoteAddress;
+    if (peer == null) return '';
+    final client = clientAddressOf(peer, request.headers[forwardedForHeader], config.trustedProxies);
+    return pacingKeyOf(client.address);
   }
 
   void _refuse(HttpRequest request, int status, String reason) {

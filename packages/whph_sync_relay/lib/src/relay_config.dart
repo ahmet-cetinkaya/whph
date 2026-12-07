@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'trusted_proxy.dart';
+
 /// Tuning knobs and defaults of the relay (FR-107, FR-110, FR-103).
 ///
 /// Thresholds are the relay's own, not the LAN pairing limiter's: several
@@ -22,6 +24,7 @@ final class RelayConfig {
     this.maxIngestEnvelopesPerSession = 20000,
     this.maxIngestBytesPerSession = 128 * 1024 * 1024,
     this.maxTrackedSources = 4096,
+    this.trustedProxies = const [],
   });
 
   /// Most simultaneous client connections (FR-103 hardening).
@@ -68,6 +71,11 @@ final class RelayConfig {
   /// Source addresses remembered for handshake pacing; older entries are
   /// dropped beyond this.
   final int maxTrackedSources;
+
+  /// Reverse proxies whose `X-Forwarded-For` the relay reads to tell clients
+  /// apart for the per-source limits. Empty by default: every connection then
+  /// counts against its TCP peer address and the header is never read.
+  final List<ProxyRange> trustedProxies;
 }
 
 /// The relay's credentials, loaded once at startup.
