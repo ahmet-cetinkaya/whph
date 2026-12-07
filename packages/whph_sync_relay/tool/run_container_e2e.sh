@@ -3,6 +3,8 @@
 # test/container_e2e_test.dart against it, including a container restart. Needs docker and the Dart SDK.
 # Build the image first: docker build -f packages/whph_sync_relay/Dockerfile -t whph-sync-relay:local .
 set -euo pipefail
+# The key and token are written to a temp dir; keep them private from the first byte.
+umask 077
 
 IMAGE="${IMAGE:-whph-sync-relay:local}"
 PORT="${PORT:-18788}"
