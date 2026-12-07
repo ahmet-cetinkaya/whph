@@ -269,9 +269,13 @@ A group can have one relay: a server you host that stores the encrypted log
 of the group, so devices that are never online together still converge. The
 relay sees only encrypted envelopes.
 
-- **Invitation**: `whph-relay://host:port/<token-hex>#<fingerprint-hex>`. The
-  device pins the relay by the fingerprint of its static key and checks it
-  before it sends the token, so the token never reaches another server.
+- **Invitation**: `whph-relay://host:port/<token-hex>#<fingerprint-hex>` for a
+  relay reached directly (`ws://host:port`), or
+  `whph-relays://host[:port]/<token-hex>#<fingerprint-hex>` for a relay behind a
+  TLS-terminating reverse proxy (`wss://host:port`, port 443 when none is
+  given). The device pins the relay by the fingerprint of its static key and
+  checks it before it sends the token, so the token never reaches another
+  server. TLS is an extra layer; the Noise channel and the pin apply on both.
 - **Storage**: the relay url, token and fingerprint are kept in the sync key
   file (`sync_keys.json`, key `relay`). The url is stored with the token because
   it can carry credentials. A device removed from its group drops the relay

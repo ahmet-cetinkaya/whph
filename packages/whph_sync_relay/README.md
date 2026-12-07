@@ -61,8 +61,14 @@ For each group, share to the member devices (one per group token):
 
 ```
 whph-relay://<host>:<port>/<token-hex>#<relay-fingerprint-hex>
+whph-relays://<host>[:<port>]/<token-hex>#<relay-fingerprint-hex>
 ```
 
+- `whph-relay://` connects over plain `ws://<host>:<port>` (LAN, VPN or a port
+  forward to the relay itself).
+- `whph-relays://` connects over `wss://<host>:<port>` (port 443 when none is
+  given), for a relay behind a reverse proxy that terminates TLS with a
+  certificate the device trusts. The proxy forwards to the relay's `/sync`.
 - `<token-hex>`: one line of `tokens.txt` (secret: treat like a pairing
   code; rotate by generating a new token and sharing a fresh invitation).
 - `<relay-fingerprint-hex>`: the fingerprint printed at startup (and by
