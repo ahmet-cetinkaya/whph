@@ -7,8 +7,9 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 /// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
 ///
 /// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
-/// `--handshake-interval-seconds` (default 10) and `--max-connections-per-source` (default 4) tune the per-address
-/// limits; they count the TCP peer address, so behind a reverse proxy every device shares one address.
+/// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off) and `--max-connections-per-source`
+/// (default 4) tune the per-address limits; they count the TCP peer address, so behind a reverse proxy every device
+/// shares one address. `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
 /// `--gen-key` prints a fresh static key (run once, keep it; the invitation
 /// fingerprint pins it, FR-121) and exits.
 Future<void> main(List<String> args) async {
@@ -16,7 +17,7 @@ Future<void> main(List<String> args) async {
   if (exitCode != 0) return;
 
   if (parsed.healthcheck) {
-    final port = parsed.port ?? 8787;
+    final port = parsed.port ?? _defaultPort();
     try {
       final client = HttpClient();
       final request = await client.get('127.0.0.1', port, '/health');
@@ -155,7 +156,7 @@ Future<void> main(List<String> args) async {
     log: (line) => stderr.writeln('relay: $line'),
     credentials: RelayCredentials(staticKeyHex: staticKeyHex, tokens: tokens),
     stateDirectory: Directory(parsed.stateDir ?? 'relay-state'),
-    port: parsed.port ?? 8787,
+    port: parsed.port ?? _defaultPort(),
     config: RelayConfig(
       minSecondsBetweenHandshakesPerSource:
           parsed.handshakeIntervalSeconds ?? const RelayConfig().minSecondsBetweenHandshakesPerSource,
@@ -195,12 +196,9 @@ _Args _parseArgs(List<String> args) {
     final arg = args[i];
     switch (arg) {
       case '--port':
-        if (i + 1 >= args.length) {
-          stderr.writeln('missing value for --port');
-          exitCode = 64;
-          return out;
-        }
-        out.port = int.tryParse(args[++i]);
+        final value = _intValue(args, i++, 0, 65535);
+        if (value == null) return out;
+        out.port = value;
       case '--state-dir':
         if (i + 1 >= args.length) {
           stderr.writeln('missing value for --state-dir');
@@ -234,19 +232,13 @@ _Args _parseArgs(List<String> args) {
       case '--healthcheck':
         out.healthcheck = true;
       case '--handshake-interval-seconds':
-        if (i + 1 >= args.length) {
-          stderr.writeln('missing value for --handshake-interval-seconds');
-          exitCode = 64;
-          return out;
-        }
-        out.handshakeIntervalSeconds = int.tryParse(args[++i]);
+        final value = _intValue(args, i++, 0, null);
+        if (value == null) return out;
+        out.handshakeIntervalSeconds = value;
       case '--max-connections-per-source':
-        if (i + 1 >= args.length) {
-          stderr.writeln('missing value for --max-connections-per-source');
-          exitCode = 64;
-          return out;
-        }
-        out.maxConnectionsPerSource = int.tryParse(args[++i]);
+        final value = _intValue(args, i++, 1, null);
+        if (value == null) return out;
+        out.maxConnectionsPerSource = value;
       default:
         stderr.writeln('unknown argument $arg');
         exitCode = 64;
@@ -254,6 +246,26 @@ _Args _parseArgs(List<String> args) {
     }
   }
   return out;
+}
+
+const int _defaultRelayPort = 8787;
+
+/// The listening port when `--port` is absent: `WHPH_RELAY_PORT`, else 8787. The image's health check passes no
+/// flags, so a container that listens elsewhere sets this variable and both the relay and the check follow it.
+int _defaultPort() => int.tryParse(Platform.environment['WHPH_RELAY_PORT'] ?? '') ?? _defaultRelayPort;
+
+/// Reads the value after the flag at [flagIndex] as an integer in [min]..[max]. Prints the reason and sets
+/// exit code 64 when it is missing or out of range, so a typo never silently falls back to a default.
+int? _intValue(List<String> args, int flagIndex, int min, int? max) {
+  final flag = args[flagIndex];
+  final value = flagIndex + 1 < args.length ? int.tryParse(args[flagIndex + 1]) : null;
+  if (value == null || value < min || (max != null && value > max)) {
+    final range = max == null ? 'an integer of at least $min' : 'an integer from $min to $max';
+    stderr.writeln('$flag needs $range');
+    exitCode = 64;
+    return null;
+  }
+  return value;
 }
 
 String bytesToHex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
