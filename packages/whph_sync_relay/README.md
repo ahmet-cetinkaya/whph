@@ -11,13 +11,31 @@ sizes, timing) — the full enumeration is in the app repo's
 
 ## Docker Setup
 
-1. Create the static key and the group tokens next to `docker-compose.yml`: `docker run --rm ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest --gen-key` prints `static-key: <hex>` and `fingerprint: <hex>`; put the hex after `static-key: ` in `static.key` (keep the fingerprint for the invitation) and one token per line (`openssl rand -hex 32`) in `tokens.txt`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `chmod 0600 static.key tokens.txt && sudo chown 10001 static.key tokens.txt` (in this order: after the change of owner, an ordinary user may no longer change the mode). A file owned by another user fails with `Permission denied` when the relay opens it.
-2. Run via Docker Compose (the compose file builds the image from the repository; to use the published image, delete its `build:` block):
+The compose file builds the image from this repository, so you need a clone of it on the host.
+Pre-built images are published to `ghcr.io/ahmet-cetinkaya/whph-sync-relay` on release tags; until a
+release has published one, build it yourself as below.
+
+1. From the repository root, build the image:
+   ```sh
+   docker build -f packages/whph_sync_relay/Dockerfile -t ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest .
+   ```
+2. In `packages/whph_sync_relay`, create the static key and the group tokens next to `docker-compose.yml`.
+   `docker run --rm ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest --gen-key` prints `static-key: <hex>` and
+   `fingerprint: <hex>`. Put the hex after `static-key: ` in `static.key` (keep the fingerprint for the
+   invitation) and one token per line (`openssl rand -hex 32`) in `tokens.txt`. The container runs as uid
+   10001 and the relay refuses a key file that is not mode 0600, so run
+   `chmod 0600 static.key tokens.txt && sudo chown 10001 static.key tokens.txt` (in this order: after the
+   change of owner, an ordinary user may no longer change the mode). A file owned by another user fails with `Permission denied` when the relay opens it.
+3. Start it (add `--build` to rebuild after an update):
    ```sh
    docker compose up -d
+   docker compose ps          # State should become "healthy"
+   curl http://127.0.0.1:8787/health
    ```
-
-Pre-built Docker images are published automatically to `ghcr.io/ahmet-cetinkaya/whph-sync-relay` on release tags.
+   To use a published image instead, delete the `build:` block from the compose file.
+4. Give each device the invitation `whph-relay://<host>:8787/<token>#<fingerprint>` (see below). For TLS
+   from the internet use `docker-compose.proxy.yml` instead (see "Connecting through a reverse proxy").
+5. Update: pull or rebuild, then `docker compose up -d`. The volume `relay-state` keeps cursors and pins.
 
 ## Setup (five minutes, no Docker, no TLS certificate)
 
