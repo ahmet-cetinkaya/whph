@@ -6,6 +6,16 @@ services:
     image: ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest
     container_name: whph-sync-relay
     restart: unless-stopped
+    # The relay needs only its state volume and secrets, so the container gets no extra privileges.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     # No published port: only Caddy reaches the relay. A published port would let outside clients in from
     # the network gateway, beside the trusted proxy.
     networks:
