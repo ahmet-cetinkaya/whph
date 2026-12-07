@@ -1,0 +1,3 @@
+tags:
+  container:
+    # Needs a running relay container; see tool/run_container_e2e.sh.

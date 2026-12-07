@@ -17,26 +17,33 @@ import 'web_socket_transport.dart';
 /// or envelope content (FR-109).
 typedef RelayLogSink = void Function(String line);
 
-/// Returns the pacing key for [addressStr]: IPv6 keyed on the /64 prefix,
-/// IPv4 (and non-IP strings) returned unchanged.
+const _ipv4MappedPrefix = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+
+/// Returns the pacing key for [addressStr]: IPv6 keyed on the /64 prefix, IPv4 and non-IP strings
+/// unchanged. The relay listens on a dual-stack socket, so an IPv4 client arrives as an IPv4-mapped
+/// IPv6 address (`::ffff:a.b.c.d`); it is keyed as the plain IPv4 address, because its /64 prefix is
+/// all zeros and would put every IPv4 client in one bucket.
 String pacingKeyOf(String addressStr) {
   final addr = InternetAddress.tryParse(addressStr);
-  if (addr == null) return addressStr;
-  if (addr.type == InternetAddressType.IPv6) {
-    final raw = addr.rawAddress;
-    if (raw.length == 16) {
-      const digits = '0123456789abcdef';
-      final sb = StringBuffer('ipv6:');
-      for (var i = 0; i < 8; i++) {
-        final b = raw[i];
-        sb.write(digits[(b >> 4) & 0xF]);
-        sb.write(digits[b & 0xF]);
-        if (i % 2 == 1 && i < 7) sb.write(':');
-      }
-      return sb.toString();
-    }
+  if (addr == null || addr.type != InternetAddressType.IPv6) return addressStr;
+  final raw = addr.rawAddress;
+  if (raw.length != 16) return addressStr;
+  if (_hasIpv4MappedPrefix(raw)) return raw.sublist(12).join('.');
+  const digits = '0123456789abcdef';
+  final key = StringBuffer('ipv6:');
+  for (var i = 0; i < 8; i++) {
+    key.write(digits[(raw[i] >> 4) & 0xF]);
+    key.write(digits[raw[i] & 0xF]);
+    if (i % 2 == 1 && i < 7) key.write(':');
   }
-  return addressStr;
+  return key.toString();
+}
+
+bool _hasIpv4MappedPrefix(List<int> raw) {
+  for (var i = 0; i < _ipv4MappedPrefix.length; i++) {
+    if (raw[i] != _ipv4MappedPrefix[i]) return false;
+  }
+  return true;
 }
 
 /// The relay's WebSocket endpoint (FR-101, FR-109): one sync path plus

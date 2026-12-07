@@ -6,6 +6,16 @@ services:
     image: ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest
     container_name: whph-sync-relay
     restart: unless-stopped
+    # The relay needs only its state volume and secrets, so the container gets no extra privileges.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     ports:
       - "8787:8787"
     volumes:

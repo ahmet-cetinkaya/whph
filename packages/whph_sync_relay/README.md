@@ -11,8 +11,8 @@ sizes, timing) — the full enumeration is in the app repo's
 
 ## Docker Setup
 
-1. Place your static key in `static.key` and group tokens in `tokens.txt`, next to `docker-compose.yml`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `sudo chown 10001 static.key tokens.txt && chmod 0600 static.key tokens.txt`. A file owned by another user fails with `Permission denied` when the relay opens it.
-2. Run via Docker Compose:
+1. Create the static key and the group tokens next to `docker-compose.yml`: `docker run --rm ghcr.io/ahmet-cetinkaya/whph-sync-relay:latest --gen-key` prints `static-key: <hex>` and `fingerprint: <hex>`; put the hex after `static-key: ` in `static.key` (keep the fingerprint for the invitation) and one token per line (`openssl rand -hex 32`) in `tokens.txt`. The container runs as uid 10001 and the relay refuses a key file that is not mode 0600, so run `chmod 0600 static.key tokens.txt && sudo chown 10001 static.key tokens.txt` (in this order: after the change of owner, an ordinary user may no longer change the mode). A file owned by another user fails with `Permission denied` when the relay opens it.
+2. Run via Docker Compose (the compose file builds the image from the repository; to use the published image, delete its `build:` block):
    ```sh
    docker compose up -d
    ```
@@ -46,7 +46,7 @@ Pre-built Docker images are published automatically to `ghcr.io/ahmet-cetinkaya/
 4. Start it:
 
    ```sh
-   ./whph_sync_relay --port 8787 --state-dir ./relay-state \
+   ./whph-sync-relay --port 8787 --state-dir ./relay-state \
      --static-key-file /path/to/key.key --token-file tokens.txt
    ```
 
@@ -116,3 +116,95 @@ oldest-first eviction, 32 members per token, dormant group marked after
   reporting success. The remedy is a LAN-direct session or re-pairing
   (FR-122 residual risk).
 - Restart or wipe: see "What is stored".
+
+## Connecting through a reverse proxy, and what TLS does here
+
+The invitation is `whph-relay://<host>:<port>/<token>#<fingerprint>` and the app turns it into a plain
+`ws://<host>:<port>` address. The app does not offer `wss://` for invitations today, so a TLS-terminating
+proxy cannot be used with an invitation. This is safe: the sync stream is encrypted and authenticated end
+to end with Noise, the client pins the relay's key fingerprint, and the token is sent inside the encrypted
+channel. TLS would add nothing the relay depends on. Expose the relay port itself (LAN, a VPN such as
+WireGuard, or a router port forward) and put the real host name or address in the invitation.
+
+If you still put a plain proxy in front (for a shared port or for logging), these configurations were
+tested over `http`, with a relay container behind each and the container end-to-end suite run through it:
+
+```caddyfile
+:80 {
+  reverse_proxy relay:8787
+}
+```
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; '' close; }
+server {
+  listen 80;
+  location / {
+    proxy_pass http://relay:8787;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+  }
+}
+```
+
+nginx needs the long timeouts because a session can last 15 minutes; Caddy needs nothing extra.
+
+**Per-address limits behind a proxy.** The relay limits connections by the TCP address it sees, not by
+`X-Forwarded-For`. It admits one handshake per 10 seconds and 4 connections per address. Behind a proxy
+every device shares the proxy's address, so a second device that connects within 10 seconds gets HTTP 429
+and must retry. Raise the limits for such a setup:
+
+```sh
+relay ... --handshake-interval-seconds 1 --max-connections-per-source 16
+```
+
+`--handshake-interval-seconds 0` turns handshake pacing off. A value that is not a whole number in range
+(for example `-1` or `abc`) stops the relay with exit code 64 instead of falling back to the default.
+
+The per-address key of an IPv4 client is its IPv4 address. IPv6 clients share a limit per `/64` prefix.
+
+Keep the relay port closed to the internet if you rely on a large value.
+
+## Backup and restore
+
+State lives in the `--state-dir` (`/data/relay-state` in the image). Back up three things:
+
+1. The static key (`static.key` or `WHPH_RELAY_STATIC_KEY`). If it is lost, the fingerprint changes and every
+   invitation and every paired device must be set up again.
+2. `tokens.txt`.
+3. The state directory. It is optional (devices re-deliver from their own cursors), but it keeps cursors and
+   member pins, so restoring it avoids re-delivery and keeps the one-key-per-member pins. A restored old
+   state directory also brings back the old pins and cursors: a device that was removed or replaced since the
+   backup is pinned again, and a device that synced after the backup sends its newer changes again.
+
+Stop the container first (`docker compose stop`), copy the state directory, start it again. To restore,
+create an empty volume, copy the files in keeping owner `10001` and mode `0700` on the directory, and start
+the relay with the same key and token file. This was tested: stop, copy the volume with a throwaway
+container, restore into a new volume, start a new container, then run the end-to-end suite against it.
+
+`docker stop` is clean: the relay handles SIGTERM and exits at once.
+
+## Health check and logs
+
+The image has a `HEALTHCHECK` (`relay --healthcheck`, a request to `/health` on the container's own port).
+It takes no flags, so it probes port 8787 unless the environment variable `WHPH_RELAY_PORT` is set. If the
+relay listens on another port, set `WHPH_RELAY_PORT` for the container (the relay reads it as the default for
+`--port`); otherwise `docker ps` shows `unhealthy` although the relay works.
+`docker ps` shows `healthy` or `unhealthy`. `docker logs <name>` shows reason categories and counts only
+(`refused reason=auth-failed`, `session-complete envelopes-in=N`); tokens, keys and envelope contents are
+never logged.
+
+## Troubleshooting
+
+- **Exit 77, permission error:** the static key file must be mode `0600` and readable by uid 10001
+  (`chmod 0600 static.key tokens.txt && chown 10001 static.key tokens.txt`). On a host without `sudo`, do it
+  with the image: `docker run --rm --user 0 --entrypoint chown -v "$PWD:/w" <image> 10001 /w/static.key /w/tokens.txt`.
+- **Exit 64, configuration error:** one 64-character lowercase hex token per line, and a 64-character key.
+- **HTTP 429 for a second device:** see the per-address limits above.
+- **Token changes:** the relay reads `tokens.txt` at start, so restart it after an edit.
+- **Disk:** each group log is capped at 256 MiB, oldest first; devices that fell behind see a gap and sync
+  over LAN.
+- **Read-only root file system** works if `/data/relay-state` is a writable volume.

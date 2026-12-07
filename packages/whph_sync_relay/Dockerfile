@@ -31,5 +31,7 @@ USER relayuser
 
 EXPOSE 8787
 
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD ["relay", "--healthcheck"]
+
 ENTRYPOINT ["relay"]
 CMD ["--port", "8787", "--state-dir", "/data/relay-state", "--token-file", "/run/secrets/tokens_txt", "--static-key-file", "/run/secrets/static_key"]
