@@ -77,6 +77,33 @@ jobs:
             test/integration/mcp_mutation_parity_test.dart \
             test/integration/mcp_user_actions_test.dart
 
+  test-sync-relay:
+    name: Sync Relay Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/whph_sync_relay
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Install dependencies
+        run: dart pub get
+
+      - name: Analyze
+        run: dart analyze
+
+      # The container suite needs a running relay container and is run by tool/run_container_e2e.sh.
+      - name: Run relay tests
+        run: dart test --exclude-tags container
+
   test:
     name: Run All Tests
     runs-on: ubuntu-latest
