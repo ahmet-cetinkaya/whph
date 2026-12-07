@@ -505,4 +505,11 @@ void main() {
     expect(pacingKeyOf('2001:db8:3:4:3:4:5:6'), isNot(pacingKeyOf('2001:db8:1:2:3:4:5:6')));
     expect(pacingKeyOf('127.0.0.1'), '127.0.0.1');
   });
+
+  test('IPv4-mapped IPv6 sources are paced as the plain IPv4 address', () {
+    expect(pacingKeyOf('::ffff:192.168.1.10'), '192.168.1.10');
+    expect(pacingKeyOf('::ffff:192.168.1.10'), pacingKeyOf('192.168.1.10'));
+    expect(pacingKeyOf('::ffff:192.168.1.10'), isNot(pacingKeyOf('::ffff:192.168.1.11')));
+    expect(pacingKeyOf('::1'), startsWith('ipv6:'));
+  });
 }

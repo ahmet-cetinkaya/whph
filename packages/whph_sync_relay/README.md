@@ -148,8 +148,8 @@ nginx needs the long timeouts because a session can last 15 minutes; Caddy needs
 
 **Per-address limits behind a proxy.** The relay limits connections by the TCP address it sees, not by
 `X-Forwarded-For`. It admits one handshake per 10 seconds and 4 connections per address. Behind a proxy
-(and behind Docker's port mapping on some setups) every device shares one address, so a second device that
-connects within 10 seconds gets HTTP 429 and must retry. Raise the limits for such a setup:
+every device shares the proxy's address, so a second device that connects within 10 seconds gets HTTP 429
+and must retry. Raise the limits for such a setup:
 
 ```sh
 relay ... --handshake-interval-seconds 1 --max-connections-per-source 16
