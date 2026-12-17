@@ -57,19 +57,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # The event's commit is not the built one on the release and manual paths, so the label names it directly.
+      - name: Read the built commit
+        id: built_commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@dbef88086f6cef02e264edb7dbf63250c17cef6c # v5.5.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-          # Read the commit from the checked-out tag, not from the event, so the revision label is the built commit.
-          context: git
           # The tag comes from the release, not from the event ref, so the same tags result whichever way this runs.
           tags: |
             type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }},enable=${{ steps.latest_release.outputs.is-latest }}
           flavor: |
             latest=${{ steps.latest_release.outputs.is-latest }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.built_commit.outputs.sha }}
 
       - name: Build and push Docker image
         uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
