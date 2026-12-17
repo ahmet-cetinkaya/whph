@@ -25,27 +25,6 @@ class StatusSelectionDialog extends StatefulWidget {
 }
 
 class _StatusSelectionDialogState extends State<StatusSelectionDialog> with StatusLoaderMixin {
-  bool _isLoading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    // StatusLoaderMixin.initState() calls _loadStatuses()
-    // Update loading state once statuses are loaded
-    if (statuses != null) {
-      _isLoading = false;
-    }
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // Ensure loading state is updated after mixin initialization
-    if (statuses != null && _isLoading) {
-      setState(() => _isLoading = false);
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -60,7 +39,7 @@ class _StatusSelectionDialogState extends State<StatusSelectionDialog> with Stat
           ),
         ],
       ),
-      body: _isLoading
+      body: isLoadingStatuses
           ? const Center(child: CircularProgressIndicator())
           : CustomScrollView(
               slivers: [

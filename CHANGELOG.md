@@ -8,6 +8,9 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+- Fixed the task status list loading forever when you open it
+
 ## [0.24.4] - 2026-10-04
 
 ### Fixed
