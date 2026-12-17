@@ -366,6 +366,16 @@ jobs:
           echo "⏭️  Release creation skipped - artifacts identical to existing release"
           echo "📦 Existing release: ${{ needs.check-workflows.outputs.tag-name }}"
 
+  # A release made with GITHUB_TOKEN does not start other workflows, so the relay image is published from here.
+  publish-relay-image:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/sync-relay-docker.yml
+    with:
+      tag: ${{ needs.release.outputs.tag-name }}
+
   update-aur:
     needs: release
     runs-on: ubuntu-latest
