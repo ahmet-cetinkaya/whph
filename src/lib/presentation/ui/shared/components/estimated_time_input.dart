@@ -2,6 +2,7 @@ import 'package:acore/acore.dart' as acore;
 import 'package:acore/utils/dialog_size.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:whph/main.dart';
 import 'package:whph/presentation/ui/shared/constants/app_theme.dart';
 import 'package:whph/presentation/ui/shared/constants/shared_translation_keys.dart';
@@ -10,6 +11,7 @@ import 'package:whph/presentation/ui/shared/services/abstraction/i_translation_s
 
 /// A comfortable estimated time input. Shows the current value as a tappable
 /// summary field; tapping opens a wheel picker for days / hours / minutes.
+/// Tapping the highlighted number of a wheel lets the user type it instead.
 class EstimatedTimeInput extends StatelessWidget {
   final int totalMinutes;
   final ValueChanged<int> onValueChanged;
@@ -177,11 +179,35 @@ class _WheelColumnState extends State<_WheelColumn> {
   static const double _itemExtent = 40.0;
 
   late final FixedExtentScrollController _controller;
+  final TextEditingController _typedValueController = TextEditingController();
+  final FocusNode _typedValueFocusNode = FocusNode();
+  bool _isTyping = false;
 
   @override
   void initState() {
     super.initState();
     _controller = FixedExtentScrollController(initialItem: widget.selectedValue);
+    _typedValueFocusNode.addListener(_applyTypedValueOnFocusLoss);
+  }
+
+  void _startTyping() {
+    final currentValue = widget.selectedValue.toString();
+    _typedValueController.value = TextEditingValue(
+      text: currentValue,
+      selection: TextSelection(baseOffset: 0, extentOffset: currentValue.length),
+    );
+    setState(() => _isTyping = true);
+  }
+
+  void _applyTypedValueOnFocusLoss() {
+    if (_typedValueFocusNode.hasFocus || !_isTyping) return;
+
+    setState(() => _isTyping = false);
+    final typedValue = int.tryParse(_typedValueController.text);
+    if (typedValue == null) return;
+
+    // Jumping fires onSelectedItemChanged once, so the parent receives the typed value directly.
+    _controller.jumpToItem(typedValue.clamp(0, widget.itemCount - 1));
   }
 
   @override
@@ -199,6 +225,8 @@ class _WheelColumnState extends State<_WheelColumn> {
   @override
   void dispose() {
     _controller.dispose();
+    _typedValueController.dispose();
+    _typedValueFocusNode.dispose();
     super.dispose();
   }
 
@@ -237,12 +265,15 @@ class _WheelColumnState extends State<_WheelColumn> {
                     childCount: widget.itemCount,
                     builder: (context, index) {
                       final isSelected = index == widget.selectedValue;
-                      return Center(
-                        child: Text(
-                          index.toString().padLeft(2, '0'),
-                          style: theme.textTheme.headlineMedium?.copyWith(
-                            color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
-                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                      return GestureDetector(
+                        onTap: isSelected ? _startTyping : null,
+                        child: Center(
+                          child: Text(
+                            index.toString().padLeft(2, '0'),
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              color: isSelected ? theme.colorScheme.primary : theme.colorScheme.onSurfaceVariant,
+                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                            ),
                           ),
                         ),
                       );
@@ -250,10 +281,38 @@ class _WheelColumnState extends State<_WheelColumn> {
                   ),
                 ),
               ),
+              if (_isTyping) Center(child: _buildTypedValueField(theme)),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildTypedValueField(ThemeData theme) {
+    return SizedBox(
+      height: _itemExtent,
+      child: TextField(
+        controller: _typedValueController,
+        focusNode: _typedValueFocusNode,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.done,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        textAlign: TextAlign.center,
+        style: theme.textTheme.headlineMedium?.copyWith(
+          color: theme.colorScheme.primary,
+          fontWeight: FontWeight.w600,
+        ),
+        decoration: InputDecoration(
+          isCollapsed: true,
+          filled: true,
+          fillColor: theme.colorScheme.surface,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppTheme.sizeSmall)),
+        ),
+        onSubmitted: (_) => _typedValueFocusNode.unfocus(),
+        onTapOutside: (_) => _typedValueFocusNode.unfocus(),
+      ),
     );
   }
 }

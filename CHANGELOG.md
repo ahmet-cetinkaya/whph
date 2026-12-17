@@ -8,6 +8,9 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Changed
+- You can now type the estimated time: tap the highlighted number on a wheel of the picker to enter it with the keyboard
+
 ### Fixed
 - Fixed the task status list loading forever when you open it
 
