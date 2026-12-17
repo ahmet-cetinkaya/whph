@@ -43,15 +43,7 @@ abstract class BaseDesktopAppUsageService extends BaseAppUsageService {
 
       if (currentWindow != _activeDesktopWindowOutput) {
         if (_activeDesktopWindowOutput.isNotEmpty) {
-          List<String> activeWindowOutputSections = _activeDesktopWindowOutput.split(',');
-          String windowTitle = activeWindowOutputSections[0];
-          String windowProcess = activeWindowOutputSections[1];
-
-          const unknownProcessName = 'unknown';
-          String appName = windowProcess.isNotEmpty && windowProcess != unknownProcessName
-              ? windowProcess
-              : _extractAppNameFromTitle(windowTitle);
-
+          final appName = resolveAppName(_activeDesktopWindowOutput);
           await saveTimeRecord(appName, _activeDesktopWindowTime);
           Logger.debug('Saving time record for $appName: $_activeDesktopWindowTime seconds');
         }
@@ -64,7 +56,24 @@ abstract class BaseDesktopAppUsageService extends BaseAppUsageService {
     });
   }
 
-  String _extractAppNameFromTitle(String windowTitle) {
+  /// Resolves the app name from the native `<windowTitle>,<windowProcess>` output.
+  ///
+  /// Window titles can contain commas (browser tab titles do), process and class names do not,
+  /// so the output is split on its last comma to keep every tab of an app under one app name.
+  @visibleForTesting
+  static String resolveAppName(String activeWindowOutput) {
+    final separatorIndex = activeWindowOutput.lastIndexOf(',');
+    if (separatorIndex < 0) return _extractAppNameFromTitle(activeWindowOutput);
+
+    final windowTitle = activeWindowOutput.substring(0, separatorIndex);
+    final windowProcess = activeWindowOutput.substring(separatorIndex + 1);
+    const unknownProcessName = 'unknown';
+    return windowProcess.isNotEmpty && windowProcess != unknownProcessName
+        ? windowProcess
+        : _extractAppNameFromTitle(windowTitle);
+  }
+
+  static String _extractAppNameFromTitle(String windowTitle) {
     final commonSeparators = [' - ', ' | ', ' :: ', ' • ', ' › ', ' » ', ' — ', ' – '];
     for (var separator in commonSeparators) {
       if (windowTitle.contains(separator)) {

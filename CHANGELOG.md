@@ -13,6 +13,7 @@ and this project adheres to
 
 ### Fixed
 - Fixed the task status list loading forever when you open it
+- Fixed browser tabs whose titles contain a comma being counted as separate apps in App Usages on desktop
 
 ## [0.24.4] - 2026-10-04
 
