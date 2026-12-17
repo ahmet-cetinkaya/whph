@@ -14,6 +14,8 @@ and this project adheres to
 ### Fixed
 - Fixed the task status list loading forever when you open it
 - Fixed browser tabs whose titles contain a comma being counted as separate apps in App Usages on desktop
+- Fixed completing a habit adding its estimated time on top of the time you already logged that day
+- Fixed "Set total for day" on a habit adding to the elapsed time instead of replacing that day's total
 
 ## [0.24.4] - 2026-10-04
 
