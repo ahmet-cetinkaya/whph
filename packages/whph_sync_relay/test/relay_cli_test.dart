@@ -64,8 +64,8 @@ void main() {
     expect(whileDown.exitCode, 1);
   });
 
-  test('SIGTERM stops a running relay with exit code 0', () async {
-    final directory = await tempDirectory();
+  /// Starts the relay command on [directory]'s state directory, with an owner-only key file and token file.
+  Future<Process> launchRelay(Directory directory) async {
     final keyFile = File('${directory.path}/static.key')..writeAsStringSync(_staticKeyHex);
     final tokenFile = File('${directory.path}/tokens.txt')..writeAsStringSync('$_tokenHex\n');
     await Process.run('chmod', ['600', keyFile.path, tokenFile.path]);
@@ -81,15 +81,65 @@ void main() {
       '--static-key-file',
       keyFile.path,
     ]);
+    addTearDown(() => relay.kill(ProcessSignal.sigkill));
+    return relay;
+  }
+
+  /// Completes when [relay] reports that it listens, and fails with its exit code and error output when it exits
+  /// first.
+  Future<void> untilListening(Process relay) {
     final listening = Completer<void>();
     relay.stdout.transform(utf8.decoder).listen((text) {
       if (text.contains('listening on port') && !listening.isCompleted) listening.complete();
     });
-    unawaited(relay.stderr.drain<void>());
-    await listening.future.timeout(const Duration(seconds: 60));
+    final errors = relay.stderr.transform(utf8.decoder).join();
+    final exitedFirst = relay.exitCode.then((code) async {
+      if (!listening.isCompleted) fail('relay exited with $code before it listened: ${await errors}');
+    });
+    return Future.any([listening.future, exitedFirst]).timeout(const Duration(seconds: 60));
+  }
+
+  test('SIGTERM stops a running relay with exit code 0', () async {
+    final relay = await launchRelay(await tempDirectory());
+    await untilListening(relay);
 
     relay.kill(ProcessSignal.sigterm);
 
     expect(await relay.exitCode.timeout(const Duration(seconds: 10)), 0);
   }, skip: Platform.isWindows ? 'POSIX signals only' : false, timeout: const Timeout(Duration(seconds: 90)));
+
+  test('a second relay on the same state directory exits 75 until the first one stops', () async {
+    final directory = await tempDirectory();
+    final first = await launchRelay(directory);
+    await untilListening(first);
+    // Opening a group deletes its unfinished writes, so a refused relay must not open one.
+    final unfinishedWrite = File('${directory.path}/state/${'0' * 32}/log/${'1' * 32}/00000000000000000001.env.tmp')
+      ..createSync(recursive: true);
+
+    final second = await launchRelay(directory);
+    unawaited(second.stdout.drain<void>());
+    final secondErrors = second.stderr.transform(utf8.decoder).join();
+
+    expect(await second.exitCode.timeout(const Duration(seconds: 60)), 75);
+    expect(await secondErrors, contains('${directory.path}/state'));
+    expect(unfinishedWrite.existsSync(), isTrue);
+
+    first.kill(ProcessSignal.sigterm);
+    expect(await first.exitCode.timeout(const Duration(seconds: 10)), 0);
+    await untilListening(await launchRelay(directory));
+  }, skip: Platform.isWindows ? 'POSIX signals only' : false, timeout: const Timeout(Duration(seconds: 240)));
+
+  test('a relay that stopped releases its state directory to another relay process', () async {
+    final directory = await tempDirectory();
+    final relay = RelayServer(
+      credentials: RelayCredentials(staticKeyHex: _staticKeyHex, tokens: {_tokenHex}),
+      stateDirectory: Directory('${directory.path}/state'),
+      port: 0,
+      bindAddress: InternetAddress.loopbackIPv4,
+    );
+    await relay.start();
+    await relay.stop();
+
+    await untilListening(await launchRelay(directory));
+  }, skip: Platform.isWindows ? 'needs chmod' : false, timeout: const Timeout(Duration(seconds: 90)));
 }

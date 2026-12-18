@@ -100,6 +100,8 @@ void main() {
           tokenFile.path,
           '--port',
           '0',
+          '--state-dir',
+          '${tempDir.path}/state',
         ],
         runInShell: true);
 

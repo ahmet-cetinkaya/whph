@@ -258,6 +258,7 @@ final class RelayServer {
   late final _handshakeBudget = _TokenBucket(ratePerSecond: config.handshakesPerSecond, burst: config.handshakeBurst);
   final _stores = <String, GroupLog>{};
   late final _refusals = RefusalLog(_log);
+  RandomAccessFile? _stateLock;
 
   bool get isRunning => _listener != null;
   int? get boundPort => _listener?.port;
@@ -276,6 +277,8 @@ final class RelayServer {
   Future<void> start() async {
     if (_listener != null) return;
     _staticKey ??= await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
+    // Opening a group deletes its .tmp files, so the lock comes first.
+    _stateLock ??= _lockStateDirectory();
     _openExistingGroups();
     final listener = await ServerSocket.bind(bindAddress ?? InternetAddress.anyIPv6, port);
     _listener = listener;
@@ -290,9 +293,12 @@ final class RelayServer {
     _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
-  /// Stops accepting, aborts every connection and writes the refusal
-  /// summaries of the current window. A handshake that fails while its
-  /// connection is being aborted can still log one refusal afterwards.
+  /// Stops accepting, aborts every connection, writes the refusal
+  /// summaries of the current window and releases the state directory. A
+  /// handshake that fails while its connection is being aborted can still log
+  /// one refusal afterwards. The aborted sessions write their member files
+  /// after this returns, so a caller that hands the directory to another
+  /// process exits first, as the relay command does.
   Future<void> stop() async {
     final listener = _listener;
     _listener = null;
@@ -302,6 +308,8 @@ final class RelayServer {
       connection.abort();
     }
     _refusals.flush();
+    _stateLock?.closeSync();
+    _stateLock = null;
   }
 
   /// Runs the dormancy and idle sweep over every group (FR-107,
@@ -611,6 +619,16 @@ final class RelayServer {
   }
 
   static const _tokenLength = 32;
+  static const _stateLockFileName = '.lock';
+
+  /// The error codes of a lock that another process holds: EAGAIN and EACCES
+  /// on Linux and macOS, ERROR_LOCK_VIOLATION on Windows. Any other lock error
+  /// is not a busy directory, and a restart would not fix it.
+  static final _lockHeldErrorCodes = Platform.isWindows
+      ? const {33}
+      : Platform.isMacOS
+          ? const {35, 13}
+          : const {11, 13};
 
   GroupLog _storeFor(String tokenHex) {
     final key = _groupDirName(tokenHex);
@@ -623,6 +641,22 @@ final class RelayServer {
     final group = GroupLog(directory, config);
     if (group.isOverRangeCap) _log('index-over-cap');
     return group;
+  }
+
+  /// Takes the exclusive lock on the state directory, so that a second relay
+  /// process stops at start instead of writing the same group files. On POSIX
+  /// the lock is per process: a second relay in the same process also gets
+  /// it, and closing it there releases the lock for both.
+  RandomAccessFile _lockStateDirectory() {
+    final lockFile = File('${stateDirectory.path}/$_stateLockFileName').openSync(mode: FileMode.append);
+    try {
+      lockFile.lockSync();
+    } on FileSystemException catch (e) {
+      lockFile.closeSync();
+      if (!_lockHeldErrorCodes.contains(e.osError?.errorCode)) rethrow;
+      throw StateDirectoryLocked(stateDirectory.path, e.osError);
+    }
+    return lockFile;
   }
 
   void _openExistingGroups() {
@@ -641,6 +675,18 @@ final class RelayServer {
   /// Refusals can come from unauthenticated peers at any rate, so their lines
   /// go through the rate-limited log.
   void _logRefused(String reason, [String? detail]) => _refusals.add('refused reason=$reason', detail);
+}
+
+/// Another relay process holds the lock on the state directory.
+final class StateDirectoryLocked implements Exception {
+  StateDirectoryLocked(this.path, this.osError);
+
+  final String path;
+  final OSError? osError;
+
+  @override
+  String toString() =>
+      'state directory $path is locked by another relay process (${osError?.message ?? 'lock failed'})';
 }
 
 /// The store-and-forward session one client connection runs (FR-104).

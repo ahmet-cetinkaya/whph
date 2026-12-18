@@ -176,7 +176,13 @@ Future<void> main(List<String> args) async {
       trustedProxies: parsed.trustedProxies,
     ),
   );
-  await relay.start();
+  try {
+    await relay.start();
+  } on StateDirectoryLocked catch (e) {
+    stderr.writeln('relay: $e');
+    exitCode = _exitStateDirectoryLocked;
+    return;
+  }
   // A relay that lost its listener accepts nothing; exiting lets the container restart it.
   unawaited(relay.listenerLost.then((_) {
     stderr.writeln('relay: listener closed, exiting');
@@ -306,6 +312,10 @@ const int _defaultRelayPort = 8787;
 
 /// Internal software error (sysexits EX_SOFTWARE).
 const int _exitListenerLost = 70;
+
+/// Temporary failure (sysexits EX_TEMPFAIL): the relay that holds the state directory can stop, and a restart
+/// then succeeds.
+const int _exitStateDirectoryLocked = 75;
 
 /// The listening port when `--port` is absent: `WHPH_RELAY_PORT`, else 8787. The image's health check passes no
 /// flags, so a container that listens elsewhere sets this variable and both the relay and the check follow it.
