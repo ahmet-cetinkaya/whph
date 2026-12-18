@@ -608,16 +608,22 @@ final class RelayServer {
 
   GroupLog _storeFor(String tokenHex) {
     final key = _groupDirName(tokenHex);
-    return _stores[key] ??= GroupLog(Directory('${stateDirectory.path}/$key'), config);
+    return _stores[key] ??= _openGroup(Directory('${stateDirectory.path}/$key'));
   }
 
   static String _groupDirName(String tokenHex) => sha256.convert(utf8.encode(tokenHex)).toString().substring(0, 32);
+
+  GroupLog _openGroup(Directory directory) {
+    final group = GroupLog(directory, config);
+    if (group.isOverRangeCap) _log('index-over-cap');
+    return group;
+  }
 
   void _openExistingGroups() {
     for (final entry in stateDirectory.listSync().whereType<Directory>()) {
       final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
       try {
-        _stores[name] ??= GroupLog(entry, config);
+        _stores[name] ??= _openGroup(entry);
       } on Object catch (e) {
         _log('group-unreadable type=${e.runtimeType}');
       }
@@ -901,22 +907,19 @@ final class RelaySession {
 
   /// Stores each pushed envelope once for the whole group (FR-104), then the
   /// ranges the author declared and the manifests that fall inside them.
+  ///
+  /// Every check runs before the first write, so a refused batch changes no
+  /// file: a batch cut off halfway would leave stored seqs without the ranges
+  /// that join them.
   void _storeBatch(ChangeBatchMessage batch) {
+    final frames = [
+      for (final envelope in batch.envelopes)
+        (origin: envelope.origin, seq: envelope.originSeq, frame: envelope.encode()),
+    ];
     try {
-      for (final envelope in batch.envelopes) {
-        final frame = envelope.encode();
-        _ingestedBytes += frame.length;
-        if (_ingestedBytes > config.maxIngestBytesPerSession) {
-          throw const MalformedMessageException('per-session byte cap exceeded');
-        }
-        // Only stored envelopes count toward the envelope cap: a refused
-        // duplicate or refused re-push costs the relay no disk.
-        if (store.store(envelope.origin, envelope.originSeq, frame)) _ingestedEnvelopes++;
-        if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
-          throw const MalformedMessageException('per-session envelope cap exceeded');
-        }
-      }
-      _declareRanges(batch);
+      final plan = store.planBatch(frames, batch.ranges);
+      _countIngest(plan);
+      store.storeBatch(plan);
       for (final manifest in batch.manifests) {
         if (!_declared(batch, manifest)) continue;
         final writer = ByteWriter();
@@ -928,27 +931,22 @@ final class RelaySession {
       throw const MalformedMessageException('sequence outside the accepted range');
     } on OriginCapExceeded {
       throw const MalformedMessageException('origin cap exceeded');
+    } on RangeCapExceeded {
+      throw const MalformedMessageException('range cap exceeded');
     }
   }
 
-  /// Records the author's declared ranges. A range counts only if it starts
-  /// at or below the origin's current top (it cannot leave an undeclared hole
-  /// behind it) and it is cut at the highest envelope the batch carries for
-  /// that origin, so a declaration cannot claim more than the data pushed.
-  void _declareRanges(ChangeBatchMessage batch) {
-    final pushed = <OriginId, List<int>>{};
-    for (final envelope in batch.envelopes) {
-      pushed.putIfAbsent(envelope.origin, () => []).add(envelope.originSeq);
+  /// Counts a batch toward the session's ingest caps. Every pushed byte
+  /// counts; only stored envelopes count toward the envelope cap, because a
+  /// refused duplicate or refused re-push costs the relay no disk.
+  void _countIngest(BatchPlan plan) {
+    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length);
+    if (_ingestedBytes > config.maxIngestBytesPerSession) {
+      throw const MalformedMessageException('per-session byte cap exceeded');
     }
-    for (final entry in batch.ranges.entries) {
-      final seqs = pushed[entry.key];
-      if (seqs == null) continue;
-      final highest = seqs.reduce((a, b) => a > b ? a : b);
-      for (final range in entry.value) {
-        if (range.from > store.topOf(entry.key)) continue;
-        final to = range.to < highest ? range.to : highest;
-        if (to > range.from) store.declareCoverage(entry.key, range.from, to, present: seqs);
-      }
+    _ingestedEnvelopes += plan.storedCount;
+    if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
+      throw const MalformedMessageException('per-session envelope cap exceeded');
     }
   }
 

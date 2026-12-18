@@ -1,4 +1,5 @@
 // ignore_for_file: implementation_imports
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -25,6 +26,9 @@ void main() {
   GroupLog openLog([RelayConfig? override, String name = 'group']) => GroupLog(groupDir(name), override ?? config);
   OriginId origin(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
   Uint8List frame(int size) => Uint8List.fromList(List.filled(size, 7));
+  OriginId originOfIndex(int index) => OriginId(Uint8List.fromList([...List.filled(14, 0), index >> 8, index & 0xff]));
+  List<PushedFrame> pushedFrames(OriginId o, List<int> seqs) =>
+      [for (final seq in seqs) (origin: o, seq: seq, frame: frame(10))];
 
   /// Stores seqs 1..[count] of [o], declared as one contiguous range.
   void pushRun(GroupLog log, OriginId o, int count, {int size = 10}) {
@@ -107,7 +111,7 @@ void main() {
     test('origins beyond the cap are refused', () {
       final log = openLog(const RelayConfig(logBytesLimit: 1 << 30));
       for (var i = 0; i < GroupLog.maxOrigins; i++) {
-        log.store(OriginId(Uint8List.fromList([...List.filled(14, 0), i >> 8, i & 0xff])), 1, frame(1));
+        log.store(originOfIndex(i), 1, frame(1));
       }
       expect(() => log.store(origin(250), 1, frame(1)), throwsA(isA<OriginCapExceeded>()));
     });
@@ -563,6 +567,224 @@ void main() {
         ..addRange(2, 4)
         ..addRange(9, 9);
       expect(SeqSet.fromJson(set.toJson()).toJson(), set.toJson());
+    });
+
+    test('reads null as empty and refuses ranges that toJson never writes', () {
+      expect(SeqSet.fromJson(null).isEmpty, isTrue);
+      final malformed = {
+        'not a list': {'a': 1},
+        'not a pair': [
+          [1, 2, 3]
+        ],
+        'reversed': [
+          [4, 2]
+        ],
+        'seq 0': [
+          [0, 2]
+        ],
+        'after the largest int': [
+          [1, 9223372036854775807],
+          [5, 6]
+        ],
+      };
+      for (final MapEntry(key: name, value: json) in malformed.entries) {
+        expect(() => SeqSet.fromJson(json), throwsFormatException, reason: name);
+      }
+    });
+
+    test('reports whether a change changed the set', () {
+      final set = SeqSet()..addRange(1, 5);
+      expect(set.addRange(2, 3), isFalse);
+      expect(set.removeRange(7, 9), isFalse);
+      expect(set.addRange(6, 6), isTrue);
+      expect(set.removeRange(1, 1), isTrue);
+    });
+
+    test('finds the highest seq below a bound and adds the part of another set inside a range', () {
+      final set = SeqSet()
+        ..addRange(2, 4)
+        ..addRange(8, 9);
+      expect([2, 4, 7, 20].map(set.highestBelow), [0, 3, 4, 9]);
+      expect((SeqSet()..addOverlap(set, 3, 8)).toJson(), [
+        [3, 4],
+        [8, 8]
+      ]);
+    });
+  });
+
+  group('range caps', () {
+    String originKey(int byte) => byte.toRadixString(16).padLeft(2, '0') * 16;
+
+    Map<String, Object?> indexOnDisk(Directory dir) =>
+        jsonDecode(File('${dir.path}/index.json').readAsStringSync()) as Map<String, Object?>;
+
+    void writeIndex(Directory dir, List<List<int>> covered) {
+      dir.createSync(recursive: true);
+      File('${dir.path}/index.json').writeAsStringSync(jsonEncode({
+        originKey(1): {'covered': covered, 'lost': []}
+      }));
+    }
+
+    test('evictions under declared holes keep lost at one range, and the index reloads', () {
+      const evictions = 2000;
+      const size = 10;
+      const limited = RelayConfig(logBytesLimit: evictions * size);
+      final log = openLog(limited);
+      final author = origin(1);
+      // The author holds the even seqs; the odd ones are superseded cells it declared.
+      final evens = [for (var seq = 2; seq <= 2 * evictions; seq += 2) seq];
+      for (final seq in evens) {
+        log.store(author, seq, frame(size));
+      }
+      log.declareCoverage(author, 0, 2 * evictions, present: evens);
+
+      // One envelope of another origin as large as the log evicts all of the author's.
+      log.store(origin(2), 1, frame(evictions * size));
+
+      expect(log.heldSeqs(author), isEmpty);
+      final lost = (indexOnDisk(groupDir())[originKey(1)] as Map<String, Object?>)['lost'] as List<Object?>;
+      expect(lost.length, lessThanOrEqualTo(2));
+      expect(openLog(limited).hasLost(author, 2, 2 * evictions), isTrue);
+    }, timeout: const Timeout(Duration(minutes: 2))); // 2 000 synced writes
+
+    test('a batch of re-pushes the full log refuses is tried as refused, so it cannot split lost past the cap', () {
+      const size = 10;
+      const seqs = 20;
+      final log = openLog(const RelayConfig(logBytesLimit: seqs * size, maxRangesPerSeqSet: 4));
+      final author = origin(1);
+      log.storeBatch(log.planBatch(pushedFrames(author, [for (var seq = 1; seq <= seqs; seq++) seq]), {
+        author: [SeqRange(0, seqs)]
+      }));
+      log.store(origin(2), 1, frame(seqs * size));
+      expect(log.hasLost(author, 1, seqs), isTrue, reason: 'the full log evicted every envelope of the author');
+
+      // Kept lost, seqs 2, 4, ..., 12 would each stand alone once the declared
+      // holes between them are no longer lost: six ranges.
+      expect(
+          () => log.planBatch(pushedFrames(author, [2, 4, 6, 8, 10, 12]), {
+                author: [SeqRange(0, 12)]
+              }),
+          throwsA(isA<RangeCapExceeded>()));
+
+      final contiguous = log.planBatch(pushedFrames(author, [1, 2, 3, 4, 5, 6]), {
+        author: [SeqRange(0, 6)]
+      });
+      expect(contiguous.storedCount, 0, reason: 'the full log has no room for a re-push');
+      log.storeBatch(contiguous);
+      expect(log.hasLost(author, 1, seqs), isTrue);
+    });
+
+    test('a batch that evicts its own envelopes leaves their declared run as one lost range', () {
+      const size = 10;
+      final log = openLog(const RelayConfig(logBytesLimit: 20 * size, maxRangesPerSeqSet: 4));
+      final author = origin(1);
+      // High seqs fill the log; nothing declares the seqs below them.
+      for (var seq = 1000; seq < 1020; seq++) {
+        log.store(author, seq, frame(size));
+      }
+
+      final evens = [2, 4, 6, 8, 10, 12];
+      log.storeBatch(log.planBatch(pushedFrames(author, evens), {
+        author: [SeqRange(0, 12)]
+      }));
+
+      expect(log.heldSeqs(author), isNot(contains(anyOf(evens))), reason: 'the lowest seqs are evicted first');
+      final lost = (indexOnDisk(groupDir())[originKey(1)] as Map<String, Object?>)['lost'] as List<Object?>;
+      expect(lost, [
+        [1, 12]
+      ]);
+    });
+
+    test('an envelope evicted by a batch that declared it superseded is not lost', () {
+      const size = 10;
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * size));
+      final author = origin(1);
+      log.storeBatch(log.planBatch(pushedFrames(author, [1, 2, 3]), {
+        author: [SeqRange(0, 3)]
+      }));
+
+      log.storeBatch(log.planBatch(pushedFrames(author, [4]), {
+        author: [SeqRange(0, 4)]
+      }));
+
+      expect(log.heldSeqs(author), [2, 3, 4]);
+      expect(log.hasLost(author, 1, 4), isFalse);
+    });
+
+    test('a batch with an origin past the origin cap is refused before anything is written', () {
+      final log = openLog();
+      final frames = [
+        for (var i = 0; i <= GroupLog.maxOrigins; i++) (origin: originOfIndex(i), seq: 1, frame: frame(1)),
+      ];
+
+      expect(() => log.planBatch(frames, const {}), throwsA(isA<OriginCapExceeded>()));
+      expect(log.relayVector(), isEmpty);
+    });
+
+    test('an eviction marks no seq lost that the author never declared, so a later push of it is stored', () {
+      const size = 10;
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * size));
+      final author = origin(1);
+      final other = origin(2);
+      // Seq 10 arrives before 1-9, so nothing declares 1-9.
+      log.store(author, 10, frame(size));
+      log.store(other, 1, frame(size));
+      log.store(other, 2, frame(size));
+
+      expect(log.hasLost(author, 10, 10), isTrue, reason: 'the full log evicted the oldest envelope');
+      expect(log.hasLost(author, 1, 9), isFalse);
+      expect(log.store(author, 5, frame(size)), isTrue, reason: 'a lost seq would be refused while the log is full');
+    });
+
+    test('an index whose ranges are unordered, overlapping or adjacent is unreadable', () {
+      final malformed = {
+        'unordered': [
+          [5, 6],
+          [1, 2]
+        ],
+        'overlapping': [
+          [1, 4],
+          [3, 6]
+        ],
+        'adjacent': [
+          [1, 2],
+          [3, 4]
+        ],
+      };
+      for (final MapEntry(key: name, value: covered) in malformed.entries) {
+        writeIndex(groupDir(name), covered);
+        expect(() => openLog(config, name), throwsStateError, reason: name);
+      }
+    });
+
+    test('an index over a range cap loads and reports it', () {
+      writeIndex(groupDir(), [
+        [1, 1],
+        [3, 3],
+        [5, 5]
+      ]);
+
+      final log = openLog(const RelayConfig(maxRangesPerSeqSet: 2));
+
+      expect(log.isOverRangeCap, isTrue);
+      expect(log.topOf(origin(1)), 1);
+    });
+
+    test('a batch whose envelopes are all duplicates writes no index', () {
+      final log = openLog();
+      final author = origin(1);
+      void storeBatch() {
+        log.storeBatch(log.planBatch(pushedFrames(author, [1, 2, 3]), {
+          author: [SeqRange(0, 3)]
+        }));
+        log.persistIndex();
+      }
+
+      storeBatch();
+      final index = File('${groupDir().path}/index.json')..deleteSync();
+      storeBatch();
+
+      expect(index.existsSync(), isFalse);
     });
   });
 }

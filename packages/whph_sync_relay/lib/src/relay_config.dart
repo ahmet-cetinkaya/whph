@@ -29,6 +29,8 @@ final class RelayConfig {
     this.sessionDeadline = const Duration(minutes: 15),
     this.maxIngestEnvelopesPerSession = 20000,
     this.maxIngestBytesPerSession = 128 * 1024 * 1024,
+    this.maxRangesPerSeqSet = 1024,
+    this.maxRangesPerGroup = 16384,
     this.maxTrackedSources = 4096,
     this.trustedProxies = const [],
   });
@@ -96,6 +98,14 @@ final class RelayConfig {
 
   /// Most envelope bytes one session may push.
   final int maxIngestBytesPerSession;
+
+  /// Most ranges in one origin's covered or lost set. A legitimate author's
+  /// covered set stays one or two ranges; every range costs time on each
+  /// change, so a batch that would pass this is refused.
+  final int maxRangesPerSeqSet;
+
+  /// Most ranges over all covered and lost sets of one group.
+  final int maxRangesPerGroup;
 
   /// Source addresses remembered for handshake pacing; older entries are
   /// dropped beyond this.

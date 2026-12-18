@@ -66,7 +66,7 @@ void main() {
     final decoded = SyncCodec.decode(helloBytes.sublist(0, helloBytes.length - 32));
     if (decoded is! Hello) throw Exception('expected Hello');
     store.checkOrPin(decoded.memberId, bytesToHex(clientStatic.publicKey));
-    final session = RelaySession(channel: relayChannel, store: store, memberId: decoded.memberId);
+    final session = RelaySession(channel: relayChannel, store: store, memberId: decoded.memberId, config: store.config);
     final sessionRun = session.run(decoded);
     await Future<void>.delayed(Duration.zero);
     return (clientHandshake.$1, session, sessionRun);
@@ -111,6 +111,78 @@ void main() {
     await channel.send(BatchAck(marker.batchId));
     await expectLater(channel.receive().timeout(const Duration(milliseconds: 200)), throwsA(isA<TimeoutException>()),
         reason: 'no second end marker');
+  });
+
+  OriginId originOf(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
+
+  /// The group's envelope files and index, by path.
+  Map<String, List<int>> logFiles(Directory group) => {
+        for (final file in group.listSync(recursive: true).whereType<File>())
+          if (file.path.contains('/log/') || file.path.endsWith('/index.json')) file.path: file.readAsBytesSync(),
+      };
+
+  /// Pushes [batches] in one session of [store], in [group]. Every batch but
+  /// the last is acked; the last ends the session as malformed and leaves the
+  /// envelope files and the index as they were.
+  Future<void> expectLastBatchRefused(GroupLog store, Directory group, List<ChangeBatchMessage> batches) async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final (channel, _, sessionRun) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    expect(await channel.receive(), isA<ChangeBatchMessage>(), reason: 'the end marker');
+    for (final batch in batches.take(batches.length - 1)) {
+      await channel.send(batch);
+      expect(await channel.receive(), isA<BatchAck>());
+    }
+    final before = logFiles(group);
+    final refused = expectLater(sessionRun, throwsA(isA<MalformedMessageException>()));
+
+    await channel.send(batches.last);
+    await refused;
+
+    expect(logFiles(group), before);
+  }
+
+  test('the batch that would make range 1025 of one origin ends the session and changes no file', () async {
+    final group = Directory('${tempDir.path}/g');
+    final store = GroupLog(group, const RelayConfig());
+    const perBatch = 128;
+    final batchesToCap = const RelayConfig().maxRangesPerSeqSet ~/ perBatch;
+    // Alternate seqs 1, 3, 5, ...: each one is a range of its own.
+    ChangeBatchMessage alternateSeqs(int batchId) => _batchDeclaringEachSeq(batchId, [
+          for (var i = 0; i < perBatch; i++) envelopeFor(originOf(2), 2 * (batchId * perBatch + i) + 1, 'A'),
+        ]);
+
+    await expectLastBatchRefused(store, group, [for (var id = 0; id <= batchesToCap; id++) alternateSeqs(id)]);
+  });
+
+  test('the batch that would pass the group range cap ends the session and changes no file', () async {
+    final group = Directory('${tempDir.path}/g');
+    final store = GroupLog(group, const RelayConfig(maxRangesPerGroup: 6));
+    // Seqs 1 and 3 are two ranges per origin, so three origins fill the cap.
+    ChangeBatchMessage twoRangesEach(int batchId, List<int> originBytes) => _batchDeclaringEachSeq(batchId, [
+          for (final byte in originBytes) ...[envelopeFor(originOf(byte), 1, 'A'), envelopeFor(originOf(byte), 3, 'A')],
+        ]);
+
+    await expectLastBatchRefused(store, group, [
+      twoRangesEach(0, [2, 3, 4]),
+      twoRangesEach(1, [5]),
+    ]);
+  });
+
+  test('the batch that would pass the session envelope cap ends the session and changes no file', () async {
+    final group = Directory('${tempDir.path}/g');
+    final store = GroupLog(group, const RelayConfig(maxIngestEnvelopesPerSession: 3));
+    // Stored halfway, seq 3 would stand alone with no declared range to join it.
+    ChangeBatchMessage seqs(int batchId, List<int> seqs) =>
+        _batchDeclaringEachSeq(batchId, [for (final seq in seqs) envelopeFor(originOf(2), seq, 'A')]);
+
+    await expectLastBatchRefused(store, group, [
+      seqs(0, [1, 2]),
+      seqs(1, [3, 5]),
+    ]);
   });
 
   OriginRegistration registrationFor(int originByte, {int sigByte = 5}) => OriginRegistration(
@@ -395,6 +467,17 @@ void main() {
     await errorExpect;
     expect(session, isNotNull);
   });
+}
+
+/// A batch of [envelopes] that declares `(seq - 1, seq]` for each one. The
+/// relay records a declaration only from the origin's top, so seqs that are
+/// not contiguous stay ranges of their own.
+ChangeBatchMessage _batchDeclaringEachSeq(int batchId, List<ChangeEnvelope> envelopes) {
+  final ranges = <OriginId, List<SeqRange>>{};
+  for (final envelope in envelopes) {
+    ranges.putIfAbsent(envelope.origin, () => []).add(SeqRange(envelope.originSeq - 1, envelope.originSeq));
+  }
+  return ChangeBatchMessage(batchId: batchId, ranges: ranges, envelopes: envelopes);
 }
 
 Future<Uint8List> _staticKey() async =>

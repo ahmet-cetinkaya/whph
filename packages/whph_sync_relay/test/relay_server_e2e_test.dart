@@ -669,6 +669,29 @@ void main() {
     expect(notFoundLines(), ['refused reason=not-found', 'refused reason=not-found suppressed=999 window=60s']);
   });
 
+  test('an unreadable index takes out only its own group, and one over a range cap loads with a log line', () async {
+    void writeIndex(String group, List<List<int>> covered) {
+      final dir = Directory('${tempDir.path}/state/$group')..createSync(recursive: true);
+      File('${dir.path}/index.json').writeAsStringSync(jsonEncode({
+        '02' * 16: {'covered': covered, 'lost': []}
+      }));
+    }
+
+    writeIndex('unordered', [
+      [5, 6],
+      [1, 2]
+    ]);
+    writeIndex('over-cap', [
+      [1, 1],
+      [3, 3]
+    ]);
+    await startRelay(config: const RelayConfig(maxRangesPerSeqSet: 1));
+
+    await (await connect('A')).close();
+
+    expect(logLines, containsAll(['group-unreadable type=StateError', 'index-over-cap']));
+  });
+
   test('a member beyond the group member cap is refused', () async {
     await startRelay(
         config: const RelayConfig(
