@@ -12,8 +12,14 @@ final class RelayConfig {
   const RelayConfig({
     this.maxConcurrentConnections = 16,
     this.maxConnectionsPerSource = 4,
+    this.maxConnectionsPerGroup = 4,
+    this.maxPendingConnections = 64,
+    this.maxPendingPerSource = 2,
+    this.maxAcceptsPerSourcePer10s = 8,
     this.minSecondsBetweenHandshakesPerSource = 10,
-    this.firstFrameTimeout = const Duration(seconds: 10),
+    this.handshakesPerSecond = 20,
+    this.handshakeBurst = 40,
+    this.handshakeDeadline = const Duration(seconds: 10),
     this.idleFrameTimeout = const Duration(seconds: 90),
     this.logBytesLimit = 256 * 1024 * 1024,
     this.memberCountLimit = 32,
@@ -27,17 +33,40 @@ final class RelayConfig {
     this.trustedProxies = const [],
   });
 
-  /// Most simultaneous client connections (FR-103 hardening).
+  /// Most simultaneous member sessions, counted once the group token check
+  /// passed (FR-103 hardening).
   final int maxConcurrentConnections;
 
-  /// Most simultaneous connections from one source address.
+  /// Most simultaneous member sessions from one source (an IPv6 /56).
   final int maxConnectionsPerSource;
 
-  /// Handshake attempts allowed per source address per second window.
+  /// Most simultaneous member sessions of one group, so one token holder
+  /// cannot take every member slot.
+  final int maxConnectionsPerGroup;
+
+  /// Most connections that have not passed the group token check yet. When
+  /// full, a new connection evicts an older one instead of being refused.
+  final int maxPendingConnections;
+
+  /// Most of those connections from one source (an IPv6 /48).
+  final int maxPendingPerSource;
+
+  /// New connections allowed from one source (an IPv6 /48) per 10 seconds.
+  final int maxAcceptsPerSourcePer10s;
+
+  /// Seconds between two handshake attempts of one source (an IPv6 /48); 0
+  /// turns pacing off. A refused attempt does not restart the wait.
   final int minSecondsBetweenHandshakesPerSource;
 
-  /// Close when the first Noise frame does not arrive in time (slowloris).
-  final Duration firstFrameTimeout;
+  /// Noise handshakes the relay starts per second over all sources.
+  final int handshakesPerSecond;
+
+  /// Noise handshakes the relay may start at once above that rate.
+  final int handshakeBurst;
+
+  /// Close a connection that has not passed the group token check this long
+  /// after it was accepted, however many frames it sends (slowloris).
+  final Duration handshakeDeadline;
 
   /// Close when no frame arrives for this long while a session is open.
   final Duration idleFrameTimeout;

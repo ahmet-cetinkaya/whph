@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' show sha256;
@@ -9,7 +10,9 @@ import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 import 'group_log.dart';
+import 'http_request_head.dart';
 import 'owner_only.dart';
+import 'refusal_log.dart';
 import 'relay_config.dart';
 import 'trusted_proxy.dart';
 import 'web_socket_transport.dart';
@@ -19,25 +22,72 @@ import 'web_socket_transport.dart';
 typedef RelayLogSink = void Function(String line);
 
 const _ipv4MappedPrefix = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff];
+const _ipv6Length = 16;
+const _ipv4MappedLength = 12;
+const _bitsPerByte = 8;
 
-/// Returns the pacing key for [addressStr]: IPv6 keyed on the /64 prefix, IPv4 and non-IP strings
-/// unchanged. The relay listens on a dual-stack socket, so an IPv4 client arrives as an IPv4-mapped
-/// IPv6 address (`::ffff:a.b.c.d`); it is keyed as the plain IPv4 address, because its /64 prefix is
-/// all zeros and would put every IPv4 client in one bucket.
-String pacingKeyOf(String addressStr) {
-  final addr = InternetAddress.tryParse(addressStr);
-  if (addr == null || addr.type != InternetAddressType.IPv6) return addressStr;
-  final raw = addr.rawAddress;
-  if (raw.length != 16) return addressStr;
-  if (_hasIpv4MappedPrefix(raw)) return raw.sublist(12).join('.');
-  const digits = '0123456789abcdef';
-  final key = StringBuffer('ipv6:');
-  for (var i = 0; i < 8; i++) {
-    key.write(digits[(raw[i] >> 4) & 0xF]);
-    key.write(digits[raw[i] & 0xF]);
-    if (i % 2 == 1 && i < 7) key.write(':');
+/// IPv6 prefix one source covers for the pending pool, the accept rate and
+/// handshake pacing (D3). Paced by a longer prefix, one site allocation
+/// could make hundreds of handshake attempts in each pacing window.
+const pendingSourcePrefixBits = 48;
+
+/// IPv6 prefix one source covers for member sessions: a common home
+/// allocation, so the devices of one household share it.
+const sessionSourcePrefixBits = 56;
+
+const _acceptRateWindow = Duration(seconds: 10);
+
+/// Kernel socket buffer size the relay asks for, per direction, while a
+/// connection is pending: 64 of them then hold little kernel memory, and one
+/// socket read brings little into the relay.
+const pendingSocketBufferBytes = 64 * 1024;
+
+/// The same once the group token check passed: larger, so a member uploads at
+/// about this many bytes per round trip.
+const sessionSocketBufferBytes = 256 * 1024;
+
+const _linuxSendBufferOption = 7;
+const _linuxReceiveBufferOption = 8;
+const _bsdSendBufferOption = 0x1001;
+const _bsdReceiveBufferOption = 0x1002;
+
+/// Asks the kernel to buffer at most [bytes] in each direction of [socket]
+/// (it doubles the value for its own bookkeeping). This bounds the kernel
+/// memory of the socket and the size of one read from it.
+void limitSocketBuffers(Socket socket, int bytes) {
+  final isLinux = Platform.isLinux || Platform.isAndroid;
+  for (final option in isLinux
+      ? const [_linuxSendBufferOption, _linuxReceiveBufferOption]
+      : const [_bsdSendBufferOption, _bsdReceiveBufferOption]) {
+    socket.setRawOption(RawSocketOption.fromInt(RawSocketOption.levelSocket, option, bytes));
   }
-  return key.toString();
+}
+
+const _httpOk = '200 OK';
+const _httpBadRequest = '400 Bad Request';
+const _httpNotFound = '404 Not Found';
+const _httpTooManyRequests = '429 Too Many Requests';
+const _httpHeadTooLarge = '431 Request Header Fields Too Large';
+const _httpServiceUnavailable = '503 Service Unavailable';
+
+/// Returns the key the per-source limits count [address] against: IPv6 keyed
+/// on its first [ipv6PrefixBits] bits, IPv4 and non-IP strings unchanged. The
+/// relay listens on a dual-stack socket, so an IPv4 client arrives as an
+/// IPv4-mapped IPv6 address (`::ffff:a.b.c.d`); it is keyed as the plain IPv4
+/// address, because its prefix is all zeros and would put every IPv4 client
+/// in one bucket.
+String sourceKeyOf(String address, int ipv6PrefixBits) {
+  final parsed = InternetAddress.tryParse(address);
+  if (parsed == null || parsed.type != InternetAddressType.IPv6) return address;
+  final raw = parsed.rawAddress;
+  if (raw.length != _ipv6Length) return address;
+  if (_hasIpv4MappedPrefix(raw)) return raw.sublist(_ipv4MappedLength).join('.');
+  final prefix = Uint8List(_ipv6Length);
+  final fullBytes = ipv6PrefixBits ~/ _bitsPerByte;
+  prefix.setRange(0, fullBytes, raw);
+  final remainingBits = ipv6PrefixBits % _bitsPerByte;
+  if (remainingBits > 0) prefix[fullBytes] = raw[fullBytes] & (0xff << (_bitsPerByte - remainingBits)) & 0xff;
+  return 'ipv6:${InternetAddress.fromRawAddress(prefix).address}/$ipv6PrefixBits';
 }
 
 bool _hasIpv4MappedPrefix(List<int> raw) {
@@ -47,8 +97,112 @@ bool _hasIpv4MappedPrefix(List<int> raw) {
   return true;
 }
 
+/// Allows each source key at most [limit] events per [window], counted from
+/// the first event of the window. A refused event is not counted, so a source
+/// that retries is never held off for longer than one window.
+final class SourceRateLimit {
+  SourceRateLimit({required this.limit, required this.window, required this.maxTrackedSources});
+
+  final int limit;
+  final Duration window;
+
+  /// Sources remembered; the least recently seen are dropped beyond this.
+  final int maxTrackedSources;
+
+  final _clock = Stopwatch()..start();
+  final _windows = <String, _RateWindow>{};
+
+  /// Counts one event of [source]; false when [source] is over its limit.
+  bool tryAcquire(String source) {
+    if (!allows(source)) return false;
+    record(source);
+    return true;
+  }
+
+  /// Whether one more event of [source] is within its limit, without
+  /// counting it.
+  bool allows(String source) {
+    final current = _windows[source];
+    return current == null || !_isOpen(current) || current.count < limit;
+  }
+
+  /// Counts one event of [source].
+  void record(String source) {
+    final current = _windows.remove(source);
+    _windows[source] = current != null && _isOpen(current) ? (current..count += 1) : _RateWindow(_clock.elapsed);
+    while (_windows.length > maxTrackedSources) {
+      _windows.remove(_windows.keys.first);
+    }
+  }
+
+  bool _isOpen(_RateWindow rateWindow) => _clock.elapsed - rateWindow.start < window;
+}
+
+final class _RateWindow {
+  _RateWindow(this.start);
+
+  final Duration start;
+  int count = 1;
+}
+
+/// Hands out [ratePerSecond] tokens per second on average and at most
+/// [burst] at once.
+final class _TokenBucket {
+  _TokenBucket({required this.ratePerSecond, required this.burst}) : _tokens = burst.toDouble();
+
+  final int ratePerSecond;
+  final int burst;
+  final _clock = Stopwatch()..start();
+  double _tokens;
+  Duration _refilledAt = Duration.zero;
+
+  bool tryTake() {
+    final now = _clock.elapsed;
+    final refill = (now - _refilledAt).inMicroseconds * ratePerSecond / Duration.microsecondsPerSecond;
+    _tokens = min(burst.toDouble(), _tokens + refill);
+    _refilledAt = now;
+    if (_tokens < 1) return false;
+    _tokens -= 1;
+    return true;
+  }
+}
+
+/// One accepted TCP connection, from accept until it ends.
+final class _Connection {
+  _Connection(this.socket, this.peer);
+
+  final Socket socket;
+  final InternetAddress peer;
+  final age = Stopwatch()..start();
+
+  /// The source the pending pool counts this connection against, once counted.
+  String? pendingSource;
+
+  /// Set once a handshake token was spent on this connection.
+  bool handshakeStarted = false;
+
+  bool isAborted = false;
+  RelayWebSocketTransport? transport;
+
+  /// Drops the connection at once, without a close frame.
+  void abort() {
+    isAborted = true;
+    final upgraded = transport;
+    if (upgraded == null) {
+      socket.destroy();
+    } else {
+      upgraded.abort();
+    }
+  }
+}
+
 /// The relay's WebSocket endpoint (FR-101, FR-109): one sync path plus
 /// `/health`, nothing else.
+///
+/// The relay accepts TCP itself and reads each request head with a size and
+/// time cap (ADR 0001). A connection is pending until its group token check
+/// passes, and only then takes a member slot: the pending pool is bounded,
+/// and when it is full a new connection evicts an older one.
 ///
 /// Per connection the relay terminates a Noise `XX` session with its own
 /// static key (the client pins the fingerprint, FR-121), authenticates the
@@ -79,31 +233,75 @@ final class RelayServer {
   final InternetAddress? bindAddress;
   final RelayLogSink? log;
 
-  HttpServer? _server;
+  ServerSocket? _listener;
+  Completer<void> _listenerLost = Completer<void>();
   Timer? _sweepTimer;
-  int _activeTotal = 0;
-  final _perSource = <String, int>{};
-  final _lastHandshakePerSource = <String, DateTime>{};
-  final _stores = <String, GroupLog>{};
+  X25519KeyPair? _staticKey;
+  final _connections = <_Connection>{};
 
-  bool get isRunning => _server != null;
-  int? get boundPort => _server?.port;
+  /// Insertion-ordered, so the first entry is the oldest.
+  final _pending = <_Connection>{};
+  final _pendingPerSource = <String, int>{};
+  int _sessionCount = 0;
+  final _sessionsPerSource = <String, int>{};
+  final _sessionsPerGroup = <GroupLog, int>{};
+  late final _acceptRate = SourceRateLimit(
+    limit: config.maxAcceptsPerSourcePer10s,
+    window: _acceptRateWindow,
+    maxTrackedSources: config.maxTrackedSources,
+  );
+  late final _pacing = SourceRateLimit(
+    limit: 1,
+    window: Duration(seconds: config.minSecondsBetweenHandshakesPerSource),
+    maxTrackedSources: config.maxTrackedSources,
+  );
+  late final _handshakeBudget = _TokenBucket(ratePerSecond: config.handshakesPerSecond, burst: config.handshakeBurst);
+  final _stores = <String, GroupLog>{};
+  late final _refusals = RefusalLog(_log);
+
+  bool get isRunning => _listener != null;
+  int? get boundPort => _listener?.port;
+
+  /// Connections that have not passed the group token check yet.
+  int get pendingConnections => _pending.length;
+
+  /// Member sessions that passed the group token check.
+  int get memberSessions => _sessionCount;
+
+  /// Completes when the listening socket closed without [stop], after a
+  /// listener error. The relay then accepts nothing more, so its process
+  /// should exit and be restarted.
+  Future<void> get listenerLost => _listenerLost.future;
 
   Future<void> start() async {
-    if (_server != null) return;
+    if (_listener != null) return;
+    _staticKey ??= await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
     _openExistingGroups();
-    final server = await HttpServer.bind(bindAddress ?? InternetAddress.anyIPv6, port);
-    _server = server;
-    unawaited(_serve(server));
+    final listener = await ServerSocket.bind(bindAddress ?? InternetAddress.anyIPv6, port);
+    _listener = listener;
+    if (_listenerLost.isCompleted) _listenerLost = Completer<void>();
+    // A listener error closes the listener; onDone reports that, unless stop() closed it.
+    listener.listen(
+      _onAccept,
+      onError: (Object e) => _refusals.add('accept-error', 'type=${e.runtimeType}'),
+      onDone: () => _onListenerDone(listener),
+    );
     sweepNow();
     _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
+  /// Stops accepting, aborts every connection and writes the refusal
+  /// summaries of the current window. A handshake that fails while its
+  /// connection is being aborted can still log one refusal afterwards.
   Future<void> stop() async {
-    final server = _server;
-    _server = null;
+    final listener = _listener;
+    _listener = null;
     _sweepTimer?.cancel();
-    await server?.close(force: true);
+    await listener?.close();
+    for (final connection in [..._connections]) {
+      connection.abort();
+    }
+    _refusals.flush();
   }
 
   /// Runs the dormancy and idle sweep over every group (FR-107,
@@ -114,151 +312,268 @@ final class RelayServer {
     }
   }
 
-  // --- HTTP layer ------------------------------------------------------------
+  // --- Accept and HTTP layer ---------------------------------------------------
 
-  Future<void> _serve(HttpServer server) async {
-    await for (final request in server) {
-      unawaited(_handleRequest(request));
-    }
+  void _onListenerDone(ServerSocket listener) {
+    if (!identical(_listener, listener)) return;
+    _log('listener-closed');
+    _listener = null;
+    // The process exits next, so the counts of this window are written now.
+    _refusals.flush();
+    _listenerLost.complete();
   }
 
-  Future<void> _handleRequest(HttpRequest request) async {
-    final source = _sourceOf(request);
+  void _onAccept(Socket socket) {
+    // Write errors surface where each write is awaited; the done future must
+    // not report them again as uncaught.
+    socket.done.ignore();
+    final InternetAddress peer;
     try {
-      if (request.uri.path == '/health') {
-        request.response.statusCode = HttpStatus.ok;
-        await request.response.close();
-        return;
-      }
-      if (request.uri.path != '/sync' || !WebSocketTransformer.isUpgradeRequest(request)) {
-        return _refuse(request, HttpStatus.notFound, 'not-found');
-      }
-      if (!_tryAdmit(source)) return _refuse(request, HttpStatus.serviceUnavailable, 'connection-limit');
-      try {
-        if (!_handshakeAdmitted(source)) return _refuse(request, HttpStatus.tooManyRequests, 'handshake-pacing');
-        final transport = await RelayWebSocketTransport.accept(
-          request,
-          firstFrameTimeout: config.firstFrameTimeout,
-          idleFrameTimeout: config.idleFrameTimeout,
-          sessionDeadline: config.sessionDeadline,
-        );
-        if (transport == null) return _log('refused reason=bad-upgrade');
-        await _serveTransport(transport);
-      } finally {
-        _release(source);
-      }
+      peer = socket.remoteAddress;
+      limitSocketBuffers(socket, pendingSocketBufferBytes);
     } on Object catch (e) {
-      _log('connection-error type=${e.runtimeType}');
+      _refusals.add('accept-setup-error', 'type=${e.runtimeType}');
+      socket.destroy();
+      return;
+    }
+    final connection = _Connection(socket, peer);
+    _connections.add(connection);
+    unawaited(_serve(connection));
+  }
+
+  Future<void> _serve(_Connection connection) async {
+    try {
+      await _serveAccepted(connection);
+    } on Object catch (e) {
+      _refusals.add('connection-error', 'type=${e.runtimeType}');
+      connection.abort();
+    } finally {
+      _connections.remove(connection);
+      _leavePending(connection);
     }
   }
 
-  /// The key the per-source limits count [request] against: its TCP peer, or
-  /// the forwarded client when the peer is a trusted proxy.
-  String _sourceOf(HttpRequest request) {
-    final peer = request.connectionInfo?.remoteAddress;
-    if (peer == null) return '';
-    final client = clientAddressOf(peer, request.headers[forwardedForHeader], config.trustedProxies);
-    return pacingKeyOf(client.address);
+  /// A trusted proxy is not counted at accept: it carries many clients, and
+  /// the one it forwards is known only after the head is read.
+  Future<void> _serveAccepted(_Connection connection) async {
+    final peerIsProxy = config.trustedProxies.any((range) => range.contains(connection.peer));
+    if (!peerIsProxy) {
+      final source = sourceKeyOf(connection.peer.address, pendingSourcePrefixBits);
+      if (!_acceptRate.tryAcquire(source)) return _refuse(connection, null, _httpTooManyRequests, 'accept-rate');
+      if (!_countPendingSource(connection, source)) {
+        return _refuse(connection, null, _httpServiceUnavailable, 'pending-limit');
+      }
+    }
+    _enterPendingPool(connection);
+    final input = connection.socket.listen(null);
+    final result = await readRequestHead(input);
+    if (connection.isAborted) return unawaited(input.cancel());
+    switch (result) {
+      case RequestHeadRefused(:final failure):
+        await _refuseHead(connection, input, failure);
+      case RequestHeadReceived(:final head, :final leftover):
+        await _route(connection, input, head, leftover, peerIsProxy: peerIsProxy);
+    }
   }
 
-  void _refuse(HttpRequest request, int status, String reason) {
-    _log('refused reason=$reason');
-    request.response.statusCode = status;
-    request.response.close().ignore();
+  Future<void> _refuseHead(_Connection connection, StreamSubscription<Uint8List> input, RequestHeadFailure failure) {
+    switch (failure) {
+      case RequestHeadFailure.tooLarge:
+        return _refuse(connection, input, _httpHeadTooLarge, 'head-too-large');
+      case RequestHeadFailure.malformed:
+        return _refuse(connection, input, _httpBadRequest, 'bad-request');
+      case RequestHeadFailure.timeout:
+        _logRefused('head-timeout');
+        return _drop(connection, input);
+      case RequestHeadFailure.closed:
+        return _drop(connection, input);
+    }
   }
 
-  // --- Connection admission (FR-103) ------------------------------------------
+  /// Order (D4): the per-source checks, then pacing, then the global
+  /// handshake budget, then the WebSocket upgrade and the Noise handshake.
+  Future<void> _route(
+    _Connection connection,
+    StreamSubscription<Uint8List> input,
+    RequestHead head,
+    Uint8List leftover, {
+    required bool peerIsProxy,
+  }) async {
+    if (head.path == '/health') return respondAndClose(connection.socket, input, _httpOk);
+    if (head.path != '/sync') return _refuse(connection, input, _httpNotFound, 'not-found');
+    final client = clientAddressOf(connection.peer, head.values(forwardedForHeader), config.trustedProxies);
+    final source = sourceKeyOf(client.address, pendingSourcePrefixBits);
+    if (peerIsProxy) {
+      if (!_acceptRate.tryAcquire(source)) return _refuse(connection, input, _httpTooManyRequests, 'accept-rate');
+      if (!_countPendingSource(connection, source)) {
+        return _refuse(connection, input, _httpServiceUnavailable, 'pending-limit');
+      }
+    }
+    if (!_pacing.allows(source)) return _refuse(connection, input, _httpTooManyRequests, 'handshake-pacing');
+    // A refusal for the global budget does not use up the source's pacing window.
+    if (!_handshakeBudget.tryTake()) return _refuse(connection, input, _httpServiceUnavailable, 'handshake-rate');
+    _pacing.record(source);
+    connection.handshakeStarted = true;
+    final transport = await RelayWebSocketTransport.upgrade(
+      connection.socket,
+      input,
+      leftover,
+      head,
+      handshakeDeadline: config.handshakeDeadline - connection.age.elapsed,
+      idleFrameTimeout: config.idleFrameTimeout,
+      sessionDeadline: config.sessionDeadline,
+    );
+    if (transport == null) return _logRefused('bad-upgrade');
+    connection.transport = transport;
+    if (connection.isAborted) return transport.abort();
+    await _serveTransport(connection, transport, sourceKeyOf(client.address, sessionSourcePrefixBits));
+  }
 
-  bool _tryAdmit(String source) {
-    if (_activeTotal >= config.maxConcurrentConnections) return false;
-    if ((_perSource[source] ?? 0) >= config.maxConnectionsPerSource) return false;
-    _activeTotal++;
-    _perSource[source] = (_perSource[source] ?? 0) + 1;
+  Future<void> _refuse(
+    _Connection connection,
+    StreamSubscription<Uint8List>? input,
+    String status,
+    String reason,
+  ) {
+    _logRefused(reason);
+    return respondAndClose(connection.socket, input, status);
+  }
+
+  Future<void> _drop(_Connection connection, StreamSubscription<Uint8List> input) async {
+    unawaited(input.cancel());
+    connection.socket.destroy();
+  }
+
+  // --- Pending pool and member slots (FR-103) ----------------------------------
+
+  bool _countPendingSource(_Connection connection, String source) {
+    if ((_pendingPerSource[source] ?? 0) >= config.maxPendingPerSource) return false;
+    connection.pendingSource = source;
+    _increment(_pendingPerSource, source);
     return true;
   }
 
-  void _release(String source) {
-    _activeTotal--;
-    final count = _perSource[source] ?? 0;
+  void _enterPendingPool(_Connection connection) {
+    if (_pending.length >= config.maxPendingConnections) _evictPending();
+    _pending.add(connection);
+  }
+
+  /// Makes room for one new connection. A connection whose handshake started
+  /// is spared while any other is pending: handshakes start at a bounded rate
+  /// (D13) and new connections do not, so a flood of new connections cannot
+  /// cut a member's handshake short. Once started handshakes fill half the
+  /// pool, the oldest connection goes, so they cannot crowd out new ones.
+  void _evictPending() {
+    final startedCount = _pending.where((c) => c.handshakeStarted).length;
+    final victim = startedCount * 2 >= config.maxPendingConnections
+        ? _pending.first
+        : _pending.firstWhere((c) => !c.handshakeStarted, orElse: () => _pending.first);
+    _logRefused('evicted');
+    _leavePending(victim);
+    victim.abort();
+  }
+
+  void _leavePending(_Connection connection) {
+    if (!_pending.remove(connection)) return;
+    final source = connection.pendingSource;
+    if (source != null) _decrement(_pendingPerSource, source);
+  }
+
+  bool _tryStartSession(String source, GroupLog group) {
+    if (_sessionCount >= config.maxConcurrentConnections) return false;
+    if ((_sessionsPerSource[source] ?? 0) >= config.maxConnectionsPerSource) return false;
+    if ((_sessionsPerGroup[group] ?? 0) >= config.maxConnectionsPerGroup) return false;
+    _sessionCount++;
+    _increment(_sessionsPerSource, source);
+    _increment(_sessionsPerGroup, group);
+    return true;
+  }
+
+  void _endSession(String source, GroupLog group) {
+    _sessionCount--;
+    _decrement(_sessionsPerSource, source);
+    _decrement(_sessionsPerGroup, group);
+  }
+
+  static void _increment<K>(Map<K, int> counts, K key) => counts[key] = (counts[key] ?? 0) + 1;
+
+  static void _decrement<K>(Map<K, int> counts, K key) {
+    final count = counts[key] ?? 0;
     if (count <= 1) {
-      _perSource.remove(source);
+      counts.remove(key);
     } else {
-      _perSource[source] = count - 1;
+      counts[key] = count - 1;
     }
-  }
-
-  bool _handshakeAdmitted(String source) {
-    final now = DateTime.now();
-    final last = _lastHandshakePerSource[source];
-    if (last != null && now.difference(last).inSeconds < config.minSecondsBetweenHandshakesPerSource) {
-      return false;
-    }
-    _lastHandshakePerSource.remove(source);
-    _lastHandshakePerSource[source] = now;
-    while (_lastHandshakePerSource.length > config.maxTrackedSources) {
-      _lastHandshakePerSource.remove(_lastHandshakePerSource.keys.first);
-    }
-    return true;
   }
 
   // --- Per-connection session (FR-104, FR-104a) --------------------------------
 
-  Future<void> _serveTransport(RelayWebSocketTransport transport) async {
+  Future<void> _serveTransport(_Connection connection, RelayWebSocketTransport transport, String source) async {
     try {
-      await _runSession(transport);
+      await _runSession(connection, transport, source);
     } finally {
       await transport.close();
     }
   }
 
-  Future<void> _runSession(RelayWebSocketTransport transport) async {
-    final staticKey = await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
+  Future<void> _runSession(_Connection connection, RelayWebSocketTransport transport, String source) async {
     final SecureChannel channel;
     final Uint8List? clientHelloBytes;
     try {
       (channel, clientHelloBytes) = await SecureChannel.handshake(
         transport: transport,
         initiator: false,
-        staticKey: staticKey,
+        staticKey: _staticKey!,
         acceptRemoteStatic: (_) => true,
       );
     } on Object catch (e) {
-      _log('refused reason=handshake type=${e.runtimeType}');
+      _logRefused('handshake', 'type=${e.runtimeType}');
       return;
     }
 
     try {
       final admitted = _admit(channel, clientHelloBytes);
       if (admitted == null) return;
-      transport.acknowledgeAdmission();
       final (hello, store) = admitted;
-      final session = RelaySession(channel: channel, store: store, memberId: hello.memberId, config: config, log: log);
+      if (!_tryStartSession(source, store)) return _logRefused('connection-limit');
       try {
-        await session.run(hello);
-        _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
-      } on TransportClosedException {
-        _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
-      } on Object catch (e) {
-        _log('session-error type=${e.runtimeType}');
+        _leavePending(connection);
+        limitSocketBuffers(connection.socket, sessionSocketBufferBytes);
+        transport.acknowledgeAdmission();
+        await _runAdmittedSession(channel, store, hello);
       } finally {
-        final evicted = store.takeEvictionCounters();
-        if (evicted.isNotEmpty) {
-          _log('evicted members=${evicted.length} envelopes=${evicted.values.fold(0, (a, b) => a + b)}');
-        }
+        _endSession(source, store);
       }
     } finally {
       await channel.close();
     }
   }
 
+  Future<void> _runAdmittedSession(SecureChannel channel, GroupLog store, Hello hello) async {
+    final session = RelaySession(channel: channel, store: store, memberId: hello.memberId, config: config, log: log);
+    try {
+      await session.run(hello);
+      _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
+    } on TransportClosedException {
+      _log('session-complete envelopes-in=${session.ingestedEnvelopes}');
+    } on Object catch (e) {
+      _log('session-error type=${e.runtimeType}');
+    } finally {
+      final evicted = store.takeEvictionCounters();
+      if (evicted.isNotEmpty) {
+        _log('evicted members=${evicted.length} envelopes=${evicted.values.fold(0, (a, b) => a + b)}');
+      }
+    }
+  }
+
   (Hello, GroupLog)? _admit(SecureChannel channel, Uint8List? clientHelloBytes) {
     if (clientHelloBytes == null || clientHelloBytes.length <= _tokenLength) {
-      _log('refused reason=hello-too-short');
+      _logRefused('hello-too-short');
       return null;
     }
     final token = Uint8List.sublistView(clientHelloBytes, clientHelloBytes.length - _tokenLength);
     if (!credentials.acceptsToken(token)) {
-      _log('refused reason=auth-failed');
+      _logRefused('auth-failed');
       return null;
     }
     final Hello hello;
@@ -268,22 +583,22 @@ final class RelayServer {
       if (decoded is! Hello) throw const MalformedMessageException('expected Hello');
       hello = decoded;
     } on Object {
-      _log('refused reason=bad-hello');
+      _logRefused('bad-hello');
       return null;
     }
     if (!GroupLog.isValidMemberId(hello.memberId)) {
-      _log('refused reason=bad-member-id');
+      _logRefused('bad-member-id');
       return null;
     }
     final GroupLog store;
     try {
       store = _storeFor(_hexEncode(token));
       if (!store.checkOrPin(hello.memberId, _hexEncode(Uint8List.fromList(channel.remoteStatic)))) {
-        _log('refused reason=pin-mismatch');
+        _logRefused('pin-mismatch');
         return null;
       }
     } on MemberCapExceeded {
-      _log('refused reason=member-cap');
+      _logRefused('member-cap');
       return null;
     }
     return (hello, store);
@@ -310,6 +625,10 @@ final class RelayServer {
   }
 
   void _log(String line) => log?.call(line);
+
+  /// Refusals can come from unauthenticated peers at any rate, so their lines
+  /// go through the rate-limited log.
+  void _logRefused(String reason, [String? detail]) => _refusals.add('refused reason=$reason', detail);
 }
 
 /// The store-and-forward session one client connection runs (FR-104).

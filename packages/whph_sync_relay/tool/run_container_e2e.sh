@@ -30,12 +30,14 @@ echo "$TOKEN" >"$WORK_DIR/tokens.txt"
 chmod 0600 "$WORK_DIR/static.key" "$WORK_DIR/tokens.txt"
 docker run --rm --user 0 --entrypoint chown -v "$WORK_DIR:/work" "$IMAGE" 10001 /work/static.key /work/tokens.txt
 
+# Every test connection reaches the relay from the Docker gateway, so the per-source accept rate is raised to cover
+# the health checks below and the suite's connections.
 docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8787" \
   -v "$VOLUME:/data/relay-state" \
   -v "$WORK_DIR/static.key:/run/secrets/static_key:ro" \
   -v "$WORK_DIR/tokens.txt:/run/secrets/tokens_txt:ro" \
   "$IMAGE" --port 8787 --state-dir /data/relay-state --token-file /run/secrets/tokens_txt \
-  --static-key-file /run/secrets/static_key --handshake-interval-seconds 0 >/dev/null
+  --static-key-file /run/secrets/static_key --handshake-interval-seconds 0 --max-accepts-per-source 64 >/dev/null
 
 for _ in $(seq 1 30); do
   if curl -fs "http://127.0.0.1:$PORT/health" >/dev/null; then break; fi
