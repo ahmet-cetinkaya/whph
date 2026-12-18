@@ -16,6 +16,12 @@ services:
       - no-new-privileges:true
     mem_limit: 512m
     pids_limit: 128
+    # Container logs rotate: the relay logs every refusal summary, and the default driver never rotates.
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "8787:8787"
     volumes:

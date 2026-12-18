@@ -16,6 +16,12 @@ services:
       - no-new-privileges:true
     mem_limit: 512m
     pids_limit: 128
+    # Container logs rotate: the relay logs every refusal summary, and the default driver never rotates.
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     # No published port: only Caddy reaches the relay. A published port would let outside clients in from
     # the network gateway, beside the trusted proxy.
     networks:
@@ -40,10 +46,24 @@ services:
       - "172.30.0.2"
 
   caddy:
-    image: caddy:2
+    # Pinned by version and digest. To update, pick a version and copy the digest that
+    # `docker buildx imagetools inspect caddy:<version>` prints.
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     container_name: whph-sync-relay-proxy
     restart: unless-stopped
+    # Caddy needs only to bind ports 80 and 443.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
     command: ["caddy", "reverse-proxy", "--from", "relay.example.com", "--to", "relay:8787"]
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "80:80"
       - "443:443"
