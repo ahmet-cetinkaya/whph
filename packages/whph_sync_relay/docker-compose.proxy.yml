@@ -65,6 +65,6 @@ volumes:
 
 secrets:
   static_key:
-    file: ./static.key
+    file: ${WHPH_RELAY_SECRETS_DIR:-/etc/whph-relay}/static.key
   tokens_txt:
-    file: ./tokens.txt
+    file: ${WHPH_RELAY_SECRETS_DIR:-/etc/whph-relay}/tokens.txt
