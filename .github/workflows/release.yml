@@ -394,9 +394,12 @@ jobs:
             -f tag="$RELEASE_TAG" -f sha="$RELEASED_SHA")
           echo "$output"
           run_url=$(grep -o 'https://[^ ]*/actions/runs/[0-9]*' <<<"$output" | head -n 1 || true)
-          # gh prints the new run only when the API returns it; otherwise find it among the runs at the tag.
+          label="Relay image run for $RELEASE_TAG"
+          # gh prints the new run only when the API returns it; otherwise take the newest run at the tag, which can
+          # belong to another release run or a manual rebuild of the same tag.
           for _ in 1 2 3 4 5 6; do
             if [ -n "$run_url" ]; then break; fi
+            label="Latest relay image run at $RELEASE_TAG"
             sleep 10
             run_url=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sync-relay-docker.yml \
               --event workflow_dispatch --branch "$RELEASE_TAG" --json url,createdAt \
@@ -406,8 +409,8 @@ jobs:
             echo "::warning::The relay image run for $RELEASE_TAG was started, but its link was not found."
             exit 0
           fi
-          echo "Relay image run for $RELEASE_TAG: $run_url"
-          echo "Relay image run for $RELEASE_TAG: $run_url" >> "$GITHUB_STEP_SUMMARY"
+          echo "$label: $run_url"
+          echo "$label: $run_url" >> "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release.outputs.tag-name }}
