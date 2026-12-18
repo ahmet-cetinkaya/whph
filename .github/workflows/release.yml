@@ -377,21 +377,41 @@ jobs:
           echo "⏭️  Release creation skipped - artifacts identical to existing release"
           echo "📦 Existing release: ${{ needs.check-workflows.outputs.tag-name }}"
 
-  # A release made with GITHUB_TOKEN does not start other workflows, so the relay image is published from here.
-  # The image workflow stops when the tag does not resolve to the released commit. A manual run whose branch has
-  # moved past an existing tag therefore publishes no image. To publish it, run the image workflow by hand with the
-  # tag and no sha.
+  # A release made with GITHUB_TOKEN starts no workflow, but a workflow_dispatch sent with it does. The image
+  # workflow runs at the tag, so its build provenance names the tag and its commit. It stops when the tag does not
+  # resolve to the released commit: a manual run whose branch has moved past an existing tag publishes no image.
+  # To publish it, run: gh workflow run sync-relay-docker.yml --ref <tag> -f tag=<tag>
   publish-relay-image:
     needs: release
+    runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/sync-relay-docker.yml
-    with:
-      tag: ${{ needs.release.outputs.tag-name }}
-      sha: ${{ github.event.workflow_run.head_sha || github.sha }}
+      actions: write
+    steps:
+      - name: Start the relay image workflow at the tag
+        run: |
+          started_at=$(date -u -d '-1 minute' +%Y-%m-%dT%H:%M:%SZ)
+          output=$(gh workflow run sync-relay-docker.yml --repo "$GITHUB_REPOSITORY" --ref "$RELEASE_TAG" \
+            -f tag="$RELEASE_TAG" -f sha="$RELEASED_SHA")
+          echo "$output"
+          run_url=$(grep -o 'https://[^ ]*/actions/runs/[0-9]*' <<<"$output" | head -n 1 || true)
+          # gh prints the new run only when the API returns it; otherwise find it among the runs at the tag.
+          for _ in 1 2 3 4 5 6; do
+            if [ -n "$run_url" ]; then break; fi
+            sleep 10
+            run_url=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow sync-relay-docker.yml \
+              --event workflow_dispatch --branch "$RELEASE_TAG" --json url,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started_at\")][0].url // empty" || true)
+          done
+          if [ -z "$run_url" ]; then
+            echo "::warning::The relay image run for $RELEASE_TAG was started, but its link was not found."
+            exit 0
+          fi
+          echo "Relay image run for $RELEASE_TAG: $run_url"
+          echo "Relay image run for $RELEASE_TAG: $run_url" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag-name }}
+          RELEASED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
   update-aur:
     needs: release

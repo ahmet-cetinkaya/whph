@@ -1,22 +1,11 @@
 name: Publish Sync Relay Docker Image
 
 on:
-  # Called by the release workflow for each new version.
-  workflow_call:
-    inputs:
-      tag:
-        description: Release tag to build, for example v0.25.0
-        required: true
-        type: string
-      sha:
-        description: Full commit SHA the tag must resolve to (git rev-parse TAG^{commit}); empty skips the check
-        required: false
-        type: string
-        default: ''
   # A release published by hand.
   release:
     types: [published]
-  # Rebuild the image of an existing release tag.
+  # Started at the tag by the release workflow for each new version, or by hand to rebuild the image of an existing
+  # release tag: gh workflow run sync-relay-docker.yml --ref <tag> -f tag=<tag>
   workflow_dispatch:
     inputs:
       tag:
@@ -45,6 +34,14 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
 
     steps:
+      # The build provenance names the run's ref and commit, so the run must be at the release tag.
+      - name: Check that the run is at the release tag
+        run: |
+          if [ "$GITHUB_REF" != "refs/tags/$RELEASE_TAG" ]; then
+            echo "::error::Run this workflow at the tag: gh workflow run sync-relay-docker.yml --ref $RELEASE_TAG -f tag=$RELEASE_TAG"
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
