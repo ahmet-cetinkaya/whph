@@ -75,9 +75,15 @@ services:
 
 networks:
   relay-net:
+    # IPv6 (opt-in): Docker shows every IPv6 client of Caddy's published ports as the network gateway, so the relay
+    # counts them as one source (README, "IPv6 clients and Docker"). To try real client addresses, remove the
+    # comments below. Not on by default: it can stop `docker compose up` on a host with IPv6 off or on an engine
+    # without an IPv6 address pool. The effect is not verified; check it with the method in the README.
+    # enable_ipv6: true
     ipam:
       config:
         - subnet: 172.30.0.0/24
+        # - subnet: fd00:30::/64
 
 volumes:
   relay-state:

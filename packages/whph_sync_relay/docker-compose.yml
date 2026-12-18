@@ -39,6 +39,14 @@ services:
       - "--static-key-file"
       - "/run/secrets/static_key"
 
+# IPv6 (opt-in): Docker shows every IPv6 client of a published port as the network gateway, so the relay counts
+# them as one source (README, "IPv6 clients and Docker"). To try real client addresses, enable IPv6 on the network.
+# Not on by default: it can stop `docker compose up` on a host with IPv6 off or on an engine without an IPv6
+# address pool. The effect is not verified; check it with the method in the README.
+# networks:
+#   default:
+#     enable_ipv6: true
+
 volumes:
   relay-state:
 

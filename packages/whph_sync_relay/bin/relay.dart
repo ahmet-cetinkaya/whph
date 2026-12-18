@@ -5,14 +5,18 @@ import 'dart:typed_data';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
-/// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
+/// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt --static-key-file key.key`
 ///
-/// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
+/// `tokens.txt` holds one 256-bit hex token per line (one per sync group). The token file and the key file must be
+/// mode 0600 or stricter (exit 77 otherwise). The key comes from `--static-key-file` or, as a fallback, from the
+/// environment variable `WHPH_RELAY_STATIC_KEY`; both together stop the start (exit 64). A second relay on the
+/// same `--state-dir` exits 75.
 /// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off), `--max-connections-per-source`
 /// (default 4), `--max-accepts-per-source` (new connections per 10 s, default 8) tune the per-address limits; they
 /// count the TCP peer address, so behind a reverse proxy every device shares one address unless
-/// `--trusted-proxy 172.16.0.0/12,::1` lists the proxies (addresses or CIDR ranges, comma-separated) whose
-/// `X-Forwarded-For` header names the client. Without it the header is never read.
+/// `--trusted-proxy 172.30.0.2,::1` lists the exact addresses of the proxies (comma-separated; never a range that
+/// holds other hosts, such as a Docker network or its gateway) whose `X-Forwarded-For` header names the client.
+/// Without it the header is never read.
 /// `--max-connections` (member sessions, default 16), `--max-connections-per-group` (default 4) and
 /// `--max-pending` (connections not yet past the token check, default 64) bound the relay as a whole.
 /// `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
