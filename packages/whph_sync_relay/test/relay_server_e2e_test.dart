@@ -9,6 +9,27 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 
 import 'support_client.dart';
 
+const _procTcpTables = ['/proc/net/tcp', '/proc/net/tcp6'];
+const _closedSocketInode = '0';
+const _socketCloseTimeout = Duration(seconds: 10);
+const _socketPollInterval = Duration(milliseconds: 50);
+
+/// Sockets on [port] on this host that a process still holds open: listening
+/// or connected. A socket its process closed shows inode 0. Test files run
+/// in parallel in one process, so this counts the relay's sockets only, where
+/// a file-descriptor count would not.
+int _openSocketsOnPort(int port) {
+  var count = 0;
+  for (final table in _procTcpTables.map(File.new).where((file) => file.existsSync())) {
+    for (final line in table.readAsLinesSync().skip(1)) {
+      final fields = line.trim().split(RegExp(r'\s+'));
+      final localPort = int.parse(fields[1].split(':').last, radix: 16);
+      if (localPort == port && fields[9] != _closedSocketInode) count++;
+    }
+  }
+  return count;
+}
+
 /// Runs the real `RelayServer` over real WebSockets: the path the unit tests
 /// bypass. Every client is a PR-2-style initiator: Noise `XX`, relay static
 /// pinned, token appended to `Hello`.
@@ -415,21 +436,25 @@ void main() {
   });
 
   test('dropping 40 clients mid-session leaves no sockets open', () async {
-    if (!Directory('/proc/self/fd').existsSync()) return;
+    if (!File(_procTcpTables.first).existsSync()) return markTestSkipped('needs /proc/net/tcp');
     await startRelay();
-    final baseline = Directory('/proc/self/fd').listSync().length;
+    final port = relay.boundPort!;
 
     for (var i = 0; i < 40; i++) {
-      final socket = await Socket.connect('127.0.0.1', relay.boundPort!);
+      final socket = await Socket.connect('127.0.0.1', port);
       socket.add(utf8.encode(upgradeRequest));
       await socket.flush();
       socket.add(Uint8List.fromList([0x82, 0x81, 0, 0, 0, 0, 0x41]));
       await socket.flush();
       socket.destroy();
     }
-    await Future<void>.delayed(const Duration(seconds: 1));
-    final open = Directory('/proc/self/fd').listSync().length - baseline;
-    expect(open, lessThanOrEqualTo(3));
+    // On a loaded runner the relay can take more than a second to close all 40.
+    final deadline = DateTime.now().add(_socketCloseTimeout);
+    while (_openSocketsOnPort(port) > 1 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(_socketPollInterval);
+    }
+
+    expect(_openSocketsOnPort(port), 1, reason: 'only the listener');
   });
 
   test('a frame with a non-minimal length encoding is a protocol error', () async {
