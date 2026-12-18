@@ -305,10 +305,16 @@ final class RelayServer {
   }
 
   /// Runs the dormancy and idle sweep over every group (FR-107,
-  /// FR-110), including groups not seen since the last restart.
+  /// FR-110), including groups not seen since the last restart. A group whose
+  /// files cannot be written is logged and skipped, so it stops neither the
+  /// other groups nor the relay.
   void sweepNow() {
     for (final store in _stores.values) {
-      store.sweep();
+      try {
+        store.sweep();
+      } on Object catch (e) {
+        _log('sweep-error type=${e.runtimeType}');
+      }
     }
   }
 

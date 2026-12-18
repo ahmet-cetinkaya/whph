@@ -85,6 +85,19 @@ Future<T> _withinTwoAttempts<T>(Future<T> Function() attempt) async {
   }
 }
 
+/// Loopback limits with a group dormant a moment after its last activity, so a
+/// sweep has a write due without waiting 30 days.
+const _dormantAtOnce = RelayConfig(
+  dormantAfter: Duration(milliseconds: 1),
+  minSecondsBetweenHandshakesPerSource: 0,
+  maxAcceptsPerSourcePer10s: _loopbackAccepts,
+  maxPendingPerSource: _loopbackPending,
+  maxConnectionsPerSource: _loopbackSessions,
+);
+
+/// Root writes into a read-only directory, so permission tests cannot run as root.
+final _runsAsRoot = Process.runSync('id', ['-u']).stdout.toString().trim() == '0';
+
 const _procTcpTables = ['/proc/net/tcp', '/proc/net/tcp6'];
 const _closedSocketInode = '0';
 
@@ -147,9 +160,10 @@ void main() {
       maxPendingPerSource: _loopbackPending,
       maxConnectionsPerSource: _loopbackSessions,
     ),
+    Set<String> tokens = const {tokenHex},
   }) async {
     relay = RelayServer(
-      credentials: RelayCredentials(staticKeyHex: toHex(relayKeyBytes), tokens: {tokenHex}),
+      credentials: RelayCredentials(staticKeyHex: toHex(relayKeyBytes), tokens: tokens),
       stateDirectory: Directory('${tempDir.path}/state'),
       config: config,
       port: 0,
@@ -1124,6 +1138,41 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await sync('A');
     expect(members.readAsStringSync(), isNot(first), reason: 'last_seen moves on every session, not only at pin time');
+  });
+
+  test('a group whose directory turns read-only is logged by the sweep, and the other groups are still swept',
+      () async {
+    const otherToken = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    await startRelay(config: _dormantAtOnce, tokens: {tokenHex, otherToken});
+    await sync('A');
+    final stuck = groupDir();
+    await (await connect('B', token: hex(otherToken))).close();
+    final other = stuck.parent.listSync().whereType<Directory>().singleWhere((dir) => dir.path != stuck.path);
+    await Future<void>.delayed(const Duration(milliseconds: 100)); // both groups are now due to be marked dormant
+
+    Process.runSync('chmod', ['555', stuck.path]);
+    try {
+      relay.sweepNow();
+    } finally {
+      Process.runSync('chmod', ['700', stuck.path]);
+    }
+
+    expect(logLines, contains('sweep-error type=PathAccessException'));
+    expect(File('${other.path}/meta.json').readAsStringSync(), contains('"dormant_noted":true'));
+  }, skip: _runsAsRoot ? 'root writes into a read-only directory' : false);
+
+  test('a relay whose first sweep fails for one group still binds and serves', () async {
+    final stuck = GroupLog(Directory('${tempDir.path}/state/stuck'), const RelayConfig())
+      ..backdateLastSessionForTest(const Duration(days: 35));
+    // Opening a group makes its directory writable again (chmod 700), so a
+    // directory where the sweep writes meta.json's temporary file blocks the write.
+    Directory('${stuck.directory.path}/meta.json.tmp').createSync();
+
+    await startRelay();
+    final (vector, _) = await sync('A');
+
+    expect(vector, isEmpty);
+    expect(logLines, contains('sweep-error type=FileSystemException'));
   });
 
   test('a sweep marks an idle group dormant at 30 days', () async {

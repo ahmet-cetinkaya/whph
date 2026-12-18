@@ -561,6 +561,51 @@ void main() {
       expect(openLog().isDormantNoted, isTrue, reason: 'persisted in meta.json');
     });
 
+    test('a sweep with no change writes no members file', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.sweep();
+      final members = File('${groupDir().path}/members.json')..deleteSync();
+
+      log.sweep();
+
+      expect(members.existsSync(), isFalse);
+    });
+
+    test('a member write that failed is retried by the next flush', () {
+      final log = openLog();
+      final blocker = Directory('${groupDir().path}/members.json.tmp')..createSync();
+      expect(() => log.checkOrPin('a', 'aa'), throwsA(isA<FileSystemException>()));
+      blocker.deleteSync();
+
+      log.flushCursors();
+
+      expect(openLog().memberIds(), ['a']);
+    });
+
+    test('a completed session writes the member file', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      final members = File('${groupDir().path}/members.json')..deleteSync();
+
+      log.recordCompletedSession('a');
+
+      expect(members.existsSync(), isTrue);
+    });
+
+    test('an ack the flush interval has not written yet is written by the next sweep', () {
+      final log = openLog(const RelayConfig(cursorFlushEvery: 100));
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.acknowledge('a', origin(1), [1, 2]);
+
+      log.sweep();
+
+      expect(openLog().cursorOf('a', origin(1)), 2);
+    });
+
     test('a group is reclaimed after 90 days idle and answers empty', () {
       final log = openLog();
       log.checkOrPin('a', 'aa');

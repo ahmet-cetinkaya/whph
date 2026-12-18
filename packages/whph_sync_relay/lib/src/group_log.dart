@@ -84,6 +84,7 @@ final class GroupLog {
   int _chargedBytes = 0;
   int _insertionCounter = 0;
   int _acksSinceFlush = 0;
+  bool _membersChanged = false;
   bool _indexDirty = false;
 
   /// Set when the cap forced an eviction or refused a re-push; while it is on
@@ -252,9 +253,9 @@ final class GroupLog {
     if (changed) _countAck();
   }
 
+  /// Writes members.json when a member changed since it was last written.
   void flushCursors() {
-    _acksSinceFlush = 0;
-    _writeMembers();
+    if (_membersChanged) _writeMembers();
   }
 
   // --- coverage and the relay vector ---------------------------------------------
@@ -594,6 +595,7 @@ final class GroupLog {
     _lastCompletedSession = now;
     _dormantNoted = false;
     _members[memberId]?.lastSeen = now;
+    _membersChanged = true;
     _writeMeta();
     compact();
   }
@@ -632,6 +634,7 @@ final class GroupLog {
     for (final member in _members.values) {
       member.lastSeen = stamp;
     }
+    _membersChanged = true;
     _writeMeta();
   }
 
@@ -680,6 +683,7 @@ final class GroupLog {
       };
 
   void _countAck() {
+    _membersChanged = true;
     _acksSinceFlush++;
     if (_acksSinceFlush >= config.cursorFlushEvery) flushCursors();
   }
@@ -875,10 +879,14 @@ final class GroupLog {
   }
 
   void _writeMembers() {
+    // Set first, so a write that throws is retried by the next flush.
+    _membersChanged = true;
     _writeAtomic(
       File('${directory.path}/$_membersFileName'),
       utf8.encode(jsonEncode({for (final e in _members.entries) e.key: e.value.toJson()})),
     );
+    _membersChanged = false;
+    _acksSinceFlush = 0;
   }
 
   void _loadIndex() {
