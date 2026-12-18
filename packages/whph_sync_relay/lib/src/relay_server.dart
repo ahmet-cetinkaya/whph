@@ -831,19 +831,21 @@ final class RelaySession {
         continue;
       }
       final needed = envelope.node == memberId ? const <OriginManifest>[] : _manifestsFor(origin, seq, manifests.keys);
-      final size = frame!.length + needed.fold<int>(0, (sum, m) => sum + _manifestSize(m));
-      final overByteBudget = bytes + size > _batchByteBudget;
+      final overByteBudget = bytes + frame!.length + _manifestBytes(needed) > _batchByteBudget;
       final overManifestLimit = manifests.length + needed.length > SyncLimits.maxBatchChanges;
       if (items.isNotEmpty && (overByteBudget || overManifestLimit)) {
         _carried = next;
         break;
       }
-      bytes += size;
+      // Only the first item of a batch gets here over the budget: it takes the
+      // covers that fit, so the batch still fits one frame (D14).
+      final served = overByteBudget ? _manifestsThatFit(needed, _batchByteBudget - frame.length) : needed;
+      bytes += frame.length + _manifestBytes(served);
       items.add(next);
       _extendRange(ranges, origin, seq);
       if (envelope.node == memberId) continue;
       envelopes.add(envelope);
-      for (final m in needed) {
+      for (final m in served) {
         manifests[(origin, m.fromSeq, m.toSeq)] = m;
       }
     }
@@ -952,8 +954,7 @@ final class RelaySession {
   /// refused re-push costs the relay no disk. Every new manifest counts
   /// toward the manifest cap, stored or dropped.
   void _countIngest(BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
-    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length) +
-        received.fold(0, (sum, manifest) => sum + _manifestSize(manifest));
+    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length) + _manifestBytes(received);
     if (_ingestedBytes > config.maxIngestBytesPerSession) {
       throw const MalformedMessageException('per-session byte cap exceeded');
     }
@@ -1000,6 +1001,26 @@ final class RelaySession {
   /// batches by size and count, but signs one manifest over a longer run.
   static bool _declared(ChangeBatchMessage batch, OriginManifest manifest) =>
       batch.envelopes.any((e) => e.origin == manifest.origin && manifest.coversSeq(e.originSeq));
+
+  /// Total wire size of [manifests].
+  static int _manifestBytes(List<OriginManifest> manifests) =>
+      manifests.fold(0, (sum, manifest) => sum + _manifestSize(manifest));
+
+  /// The leading [manifests] that fit in [room] bytes. An honest envelope
+  /// always leaves room for one cover; an envelope frame larger than the
+  /// budget less one manifest goes out without a cover, and the receiver
+  /// refuses that envelope alone.
+  static List<OriginManifest> _manifestsThatFit(List<OriginManifest> manifests, int room) {
+    final fitting = <OriginManifest>[];
+    var used = 0;
+    for (final manifest in manifests) {
+      final size = _manifestSize(manifest);
+      if (used + size > room) break;
+      fitting.add(manifest);
+      used += size;
+    }
+    return fitting;
+  }
 
   /// Wire size of [manifest]: origin, bounds, hash count, hashes, signature.
   static int _manifestSize(OriginManifest manifest) =>

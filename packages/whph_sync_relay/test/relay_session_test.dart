@@ -75,7 +75,7 @@ void main() {
     return (clientHandshake.$1, session, sessionRun);
   }
 
-  ChangeEnvelope envelopeFor(OriginId origin, int seq, String node) => ChangeEnvelope(
+  ChangeEnvelope envelopeFor(OriginId origin, int seq, String node, {int ciphertextBytes = 64}) => ChangeEnvelope(
         tbl: 'task',
         pk: 'row-$seq',
         col: 'title',
@@ -85,7 +85,7 @@ void main() {
         originSeq: seq,
         epoch: EpochId(1, 'creator'),
         nonce: List.filled(24, 1),
-        ciphertext: List.filled(64, 9),
+        ciphertext: List.filled(ciphertextBytes, 9),
       );
 
   test('the relay acks every pushed batch and sends one empty end marker when it is done', () async {
@@ -612,6 +612,46 @@ void main() {
     expect(carriesCoverOf(batches.single, 6), isTrue);
   });
 
+  test('an envelope whose covers pass the batch budget is served with the covers that fit, the next one later',
+      () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    const covers = 400;
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig(maxManifestsCoveringSeq: covers));
+    store.checkOrPin('B', 'bb');
+    final origin = originOf(9);
+    const seq = SyncLimits.maxBatchChanges; // leaves room below it for the longest span a manifest may have
+    store.store(origin, seq, envelopeFor(origin, seq, 'A').encode());
+    var coverBytes = 0;
+    for (var span = seq - covers + 1; span <= seq; span++) {
+      final writer = ByteWriter();
+      _manifest(origin, seq - span, seq, hashCount: span).writeTo(writer);
+      final bytes = writer.take();
+      coverBytes += bytes.length;
+      expect(store.storeManifest(origin, seq - span, seq, bytes), ManifestOutcome.stored);
+    }
+    const next = seq + 1;
+    store.store(origin, next, envelopeFor(origin, next, 'A', ciphertextBytes: SyncLimits.maxValueBytes).encode());
+    storeCovers(store, origin, next, 1);
+    store.declareCoverage(origin, 0, next, present: [seq, next]);
+    expect(coverBytes, greaterThan(SyncLimits.maxFrameBytes), reason: 'all covers together cannot fit one frame');
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+
+    final batches = await pullAll(channelB, 2);
+
+    expect([
+      for (final batch in batches) batch.envelopes.map((e) => e.originSeq).toList()
+    ], [
+      [seq],
+      [next]
+    ]);
+    expect(batches.first.manifests, hasLength(inInclusiveRange(1, covers - 1)));
+    expect(batches.first.manifests.every((m) => m.fromSeq < seq && seq <= m.toSeq), isTrue);
+    expect(carriesCoverOf(batches.last, next), isTrue);
+    for (final batch in batches) {
+      expect(SyncCodec.encode(batch).length, lessThanOrEqualTo(SyncLimits.maxFrameBytes));
+    }
+  });
+
   test('a truncated stored frame is skipped and deleted, not served forever ', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
@@ -664,10 +704,10 @@ Future<Uint8List> _staticKey() async =>
 
 String bytesToHex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
-OriginManifest _manifest(OriginId origin, int from, int to) => OriginManifest(
+OriginManifest _manifest(OriginId origin, int from, int to, {int hashCount = 1}) => OriginManifest(
       origin: origin,
       fromSeq: from,
       toSeq: to,
-      hashes: [Uint8List(32)],
+      hashes: List.generate(hashCount, (_) => Uint8List(32)),
       sig: Uint8List(64),
     );
