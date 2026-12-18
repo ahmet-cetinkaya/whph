@@ -33,6 +33,14 @@ const defaultMaxQueuedFrames = 16;
 const preAdmissionMaxMessageBytes = 8 * 1024;
 const _preAdmissionMaxQueuedFrames = 1;
 
+/// Largest frame header: 2 bytes, an 8-byte length and a 4-byte mask.
+const _maxFrameHeaderBytes = 14;
+
+/// Bytes a peer may have buffered before admission. Its client sends one
+/// handshake message and waits for the answer, so more than two of the
+/// largest messages is a peer filling relay memory.
+const _preAdmissionMaxBufferedBytes = 2 * (preAdmissionMaxMessageBytes + _maxFrameHeaderBytes);
+
 const _webSocketGuid = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const _webSocketVersion = '13';
 const _webSocketKeyLength = 24;
@@ -46,6 +54,10 @@ const _closeNormal = 1000;
 const _closeProtocolError = 1002;
 const _closeTooBig = 1009;
 const _closeGrace = Duration(seconds: 5);
+const _initialBufferBytes = 4096;
+
+/// A drained reassembly buffer larger than this is replaced by a small one.
+const _retainedBufferBytes = 256 * 1024;
 
 /// [ISyncTransport] over one WebSocket the relay accepted, with a fixed
 /// deadline for admission, an idle timeout after it, a total session
@@ -76,32 +88,6 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _admissionDeadline = Timer(handshakeDeadline, () => _closeNow(code: _closeNormal));
   }
 
-  /// Completes the WebSocket upgrade of [request] through [upgrade].
-  static Future<RelayWebSocketTransport?> accept(
-    HttpRequest request, {
-    Duration firstFrameTimeout = defaultHandshakeDeadline,
-    Duration idleFrameTimeout = defaultIdleFrameTimeout,
-    Duration sessionDeadline = defaultSessionDeadline,
-    int maxMessageBytes = maxRelayMessageBytes,
-    int maxQueuedFrames = defaultMaxQueuedFrames,
-  }) async {
-    final fields = <String, List<String>>{};
-    request.headers.forEach((name, values) => fields[name] = values);
-    final head = RequestHead(method: request.method, target: request.uri.toString(), fields: fields);
-    final socket = await request.response.detachSocket(writeHeaders: false);
-    return upgrade(
-      socket,
-      socket.listen(null),
-      Uint8List(0),
-      head,
-      handshakeDeadline: firstFrameTimeout,
-      idleFrameTimeout: idleFrameTimeout,
-      sessionDeadline: sessionDeadline,
-      maxMessageBytes: maxMessageBytes,
-      maxQueuedFrames: maxQueuedFrames,
-    );
-  }
-
   /// Completes the WebSocket upgrade that [head] asks for on [socket], whose
   /// bytes arrive through [subscription] after [leftover], and returns the
   /// transport. Answers `400`, closes the socket and returns null when [head]
@@ -121,7 +107,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
     // side reports the same failure and closes the connection.
     socket.done.ignore();
     if (!_isUpgradeRequest(head)) {
-      await _refuseUpgrade(socket, subscription);
+      await respondAndClose(socket, subscription, '400 Bad Request');
       return null;
     }
     final key = head.value('sec-websocket-key')!;
@@ -172,17 +158,6 @@ final class RelayWebSocketTransport implements ISyncTransport {
   static bool _hasToken(RequestHead head, String name, String token) =>
       head.values(name).expand((value) => value.split(',')).any((listed) => listed.trim().toLowerCase() == token);
 
-  static Future<void> _refuseUpgrade(Socket socket, StreamSubscription<Uint8List> subscription) async {
-    unawaited(subscription.cancel());
-    try {
-      socket.add(utf8.encode('HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n'));
-      await socket.flush().timeout(_closeGrace);
-    } on Object {
-      // The peer is gone or not reading; the socket is destroyed either way.
-    }
-    socket.destroy();
-  }
-
   final Socket _socket;
   final Duration idleFrameTimeout;
   final int maxMessageBytes;
@@ -193,7 +168,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
   final StreamSubscription<Uint8List> _subscription;
 
   // Linear reassembly buffer (no per-TCP-chunk full copy)
-  Uint8List _buffer = Uint8List(4096);
+  Uint8List _buffer = Uint8List(_initialBufferBytes);
   int _bufferLength = 0;
   int _bufferOffset = 0;
 
@@ -209,6 +184,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
   Timer? _timeout;
   Timer? _admissionDeadline;
   Timer? _deadline;
+  final _socketDestroyed = Completer<void>();
 
   @override
   bool get isClosed => _closed;
@@ -252,17 +228,26 @@ final class RelayWebSocketTransport implements ISyncTransport {
     return completer.future;
   }
 
+  /// Sends a close frame and completes once the socket is destroyed: after
+  /// the frame is flushed, or after a grace period.
   @override
-  Future<void> close() async {
-    if (_closed) return;
+  Future<void> close() {
     _closeNow(code: _closeNormal);
+    return _socketDestroyed.future;
   }
+
+  /// Drops the connection at once, without a close frame: for eviction and
+  /// shutdown.
+  void abort() => _onRemoteDone();
 
   // --- inbound parsing -------------------------------------------------------
 
   void _onData(Uint8List chunk) {
     if (_closed) return;
     final unconsumed = _bufferLength - _bufferOffset;
+    if (!_admitted && unconsumed + chunk.length > _preAdmissionMaxBufferedBytes) {
+      return _closeNow(code: _closeTooBig);
+    }
     if (_bufferOffset > 0 && _bufferOffset > _buffer.length ~/ 2) {
       _buffer.setRange(0, unconsumed, _buffer, _bufferOffset);
       _bufferOffset = 0;
@@ -302,6 +287,8 @@ final class RelayWebSocketTransport implements ISyncTransport {
       if (_bufferOffset == _bufferLength) {
         _bufferOffset = 0;
         _bufferLength = 0;
+        // One large read must not keep a large buffer for the whole session.
+        if (_buffer.length > _retainedBufferBytes) _buffer = Uint8List(_initialBufferBytes);
       }
       _onFrame(frame.fin, frame.opcode, payload);
     }
@@ -445,7 +432,12 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _admissionDeadline?.cancel();
     _deadline?.cancel();
     _failWaiters();
+    _destroySocket();
+  }
+
+  void _destroySocket() {
     _socket.destroy();
+    if (!_socketDestroyed.isCompleted) _socketDestroyed.complete();
   }
 
   void _closeNow({required int code}) {
@@ -457,12 +449,12 @@ final class RelayWebSocketTransport implements ISyncTransport {
     _failWaiters();
     // A peer that stops reading must not keep the socket open: destroy after a
     // grace period whether or not the close frame was flushed.
-    final grace = Timer(_closeGrace, _socket.destroy);
+    final grace = Timer(_closeGrace, _destroySocket);
     unawaited(_write(_encodeFrame(_opClose, Uint8List.fromList([code >> 8, code & 0xFF])))
         .catchError((_) {})
         .whenComplete(() {
       grace.cancel();
-      _socket.destroy();
+      _destroySocket();
     }));
     unawaited(_subscription.cancel());
   }

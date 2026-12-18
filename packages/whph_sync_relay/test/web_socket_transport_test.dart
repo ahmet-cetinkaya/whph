@@ -240,6 +240,16 @@ void main() {
       expect(link.transport!.isClosed, isFalse, reason: 'reading paused after the first message');
     });
 
+    test('more than two handshake messages of buffered data close the connection', () async {
+      final link = await _connect(afterHead: [
+        for (var i = 0; i < 40; i++) ..._clientFrame(_opBinary, Uint8List(1024)),
+      ]);
+
+      await link.clientDone;
+      expect(link.transport!.isClosed, isTrue);
+      expect(link.closeCode, _closeTooBig);
+    });
+
     test('a 9 KiB message closes the connection as too big', () async {
       final link = await _connect(afterHead: _clientFrame(_opBinary, Uint8List(9 * 1024)));
 

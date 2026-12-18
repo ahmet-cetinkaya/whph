@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -9,6 +10,9 @@ const defaultMaxRequestHeadBytes = 8 * 1024;
 
 /// Time a client has to send its whole request head.
 const defaultRequestHeadTimeout = Duration(seconds: 2);
+
+/// Time a refusal may take to reach a peer before its socket is destroyed.
+const _responseGrace = Duration(seconds: 5);
 
 /// Longest request line accepted; the relay serves two short paths only.
 const _maxRequestLineBytes = 1024;
@@ -76,6 +80,20 @@ final class RequestHeadRefused extends RequestHeadResult {
   const RequestHeadRefused(this.failure, super.bytesRead);
 
   final RequestHeadFailure failure;
+}
+
+/// Writes a bodiless `HTTP/1.1` [status] response (`404 Not Found`) with
+/// `connection: close` on [socket], stops reading [input], and destroys the
+/// socket once the response is flushed or after a grace period.
+Future<void> respondAndClose(Socket socket, StreamSubscription<Uint8List>? input, String status) async {
+  unawaited(input?.cancel());
+  try {
+    socket.add(latin1.encode('HTTP/1.1 $status\r\ncontent-length: 0\r\nconnection: close\r\n\r\n'));
+    await socket.flush().timeout(_responseGrace);
+  } on Object {
+    // The peer is gone or not reading; the socket is destroyed either way.
+  }
+  socket.destroy();
 }
 
 /// Reads one request head from [input] and pauses it once the head is in,

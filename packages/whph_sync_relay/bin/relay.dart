@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -7,10 +8,13 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 /// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
 ///
 /// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
-/// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off) and `--max-connections-per-source`
-/// (default 4) tune the per-address limits; they count the TCP peer address, so behind a reverse proxy every device
-/// shares one address unless `--trusted-proxy 172.16.0.0/12,::1` lists the proxies (addresses or CIDR ranges,
-/// comma-separated) whose `X-Forwarded-For` header names the client. Without it the header is never read.
+/// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off), `--max-connections-per-source`
+/// (default 4), `--max-accepts-per-source` (new connections per 10 s, default 8) tune the per-address limits; they
+/// count the TCP peer address, so behind a reverse proxy every device shares one address unless
+/// `--trusted-proxy 172.16.0.0/12,::1` lists the proxies (addresses or CIDR ranges, comma-separated) whose
+/// `X-Forwarded-For` header names the client. Without it the header is never read.
+/// `--max-connections` (member sessions, default 16), `--max-connections-per-group` (default 4) and
+/// `--max-pending` (connections not yet past the token check, default 64) bound the relay as a whole.
 /// `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
 /// `--gen-key` prints a fresh static key (run once, keep it; the invitation
 /// fingerprint pins it, FR-121) and exits.
@@ -165,10 +169,19 @@ Future<void> main(List<String> args) async {
       minSecondsBetweenHandshakesPerSource:
           parsed.handshakeIntervalSeconds ?? const RelayConfig().minSecondsBetweenHandshakesPerSource,
       maxConnectionsPerSource: parsed.maxConnectionsPerSource ?? const RelayConfig().maxConnectionsPerSource,
+      maxConcurrentConnections: parsed.maxConnections ?? const RelayConfig().maxConcurrentConnections,
+      maxConnectionsPerGroup: parsed.maxConnectionsPerGroup ?? const RelayConfig().maxConnectionsPerGroup,
+      maxPendingConnections: parsed.maxPending ?? const RelayConfig().maxPendingConnections,
+      maxAcceptsPerSourcePer10s: parsed.maxAcceptsPerSource ?? const RelayConfig().maxAcceptsPerSourcePer10s,
       trustedProxies: parsed.trustedProxies,
     ),
   );
   await relay.start();
+  // A relay that lost its listener accepts nothing; exiting lets the container restart it.
+  unawaited(relay.listenerLost.then((_) {
+    stderr.writeln('relay: listener closed, exiting');
+    exit(_exitListenerLost);
+  }));
   // As PID 1 in a container the process ignores SIGTERM unless it handles it, and `docker stop` then waits
   // for its 10 s grace period and kills it.
   for (final signal in [if (!Platform.isWindows) ProcessSignal.sigterm, ProcessSignal.sigint]) {
@@ -195,6 +208,10 @@ final class _Args {
   bool healthcheck = false;
   int? handshakeIntervalSeconds;
   int? maxConnectionsPerSource;
+  int? maxConnections;
+  int? maxConnectionsPerGroup;
+  int? maxPending;
+  int? maxAcceptsPerSource;
   List<ProxyRange> trustedProxies = const [];
 }
 
@@ -247,6 +264,22 @@ _Args _parseArgs(List<String> args) {
         final value = _intValue(args, i++, 1, null);
         if (value == null) return out;
         out.maxConnectionsPerSource = value;
+      case '--max-connections':
+        final value = _intValue(args, i++, 1, null);
+        if (value == null) return out;
+        out.maxConnections = value;
+      case '--max-connections-per-group':
+        final value = _intValue(args, i++, 1, null);
+        if (value == null) return out;
+        out.maxConnectionsPerGroup = value;
+      case '--max-pending':
+        final value = _intValue(args, i++, 1, null);
+        if (value == null) return out;
+        out.maxPending = value;
+      case '--max-accepts-per-source':
+        final value = _intValue(args, i++, 1, null);
+        if (value == null) return out;
+        out.maxAcceptsPerSource = value;
       case '--trusted-proxy':
         if (i + 1 >= args.length) {
           stderr.writeln('missing value for --trusted-proxy');
@@ -270,6 +303,9 @@ _Args _parseArgs(List<String> args) {
 }
 
 const int _defaultRelayPort = 8787;
+
+/// Internal software error (sysexits EX_SOFTWARE).
+const int _exitListenerLost = 70;
 
 /// The listening port when `--port` is absent: `WHPH_RELAY_PORT`, else 8787. The image's health check passes no
 /// flags, so a container that listens elsewhere sets this variable and both the relay and the check follow it.
