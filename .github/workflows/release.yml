@@ -386,6 +386,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/sync-relay-docker.yml
     with:
       tag: ${{ needs.release.outputs.tag-name }}

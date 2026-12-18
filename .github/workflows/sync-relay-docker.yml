@@ -168,6 +168,9 @@ jobs:
       group: sync-relay-image-${{ inputs.tag || github.event.release.tag_name }}
     permissions:
       packages: write
+      # Signing and storing the build provenance attestation.
+      id-token: write
+      attestations: write
 
     steps:
       - name: Download the tested image
@@ -186,10 +189,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Every tag names the same image, so every push must report the same digest.
       - name: Push Docker image
+        id: push
+        # bash with pipefail, so a failed push is not hidden by tee.
+        shell: bash
         run: |
           for tag in $IMAGE_TAGS; do
-            docker push "$tag"
+            docker push "$tag" | tee -a "$RUNNER_TEMP/push.log"
           done
+          digests=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' "$RUNNER_TEMP/push.log" | sort -u)
+          if [ -z "$digests" ] || [ "$(wc -l <<<"$digests")" -ne 1 ]; then
+            echo "::error::Expected one image digest from docker push, got: ${digests:-none}"
+            exit 1
+          fi
+          echo "digest=$digests" >> "$GITHUB_OUTPUT"
         env:
           IMAGE_TAGS: ${{ needs.build-and-test.outputs.tags }}
+
+      # Signs SLSA build provenance for the pushed digest and stores it next to the image in the registry.
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          # Storage records exist only for repositories owned by an organization.
+          create-storage-record: false
