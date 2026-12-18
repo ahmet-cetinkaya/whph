@@ -105,6 +105,7 @@ int _openSocketsOnPort(int port) {
 }
 
 const _healthRequest = 'GET /health HTTP/1.1\r\nHost: relay\r\n\r\n';
+const _notFoundRequest = 'GET /x HTTP/1.1\r\nHost: relay\r\n\r\n';
 
 const upgradeRequestText = 'GET /sync HTTP/1.1\r\n'
     'Host: 127.0.0.1\r\n'
@@ -613,11 +614,31 @@ void main() {
     await startRelay();
     final health = await _RawClient.open(relay.boundPort!, _healthRequest);
     await health.closed.timeout(const Duration(seconds: 3));
-    final other = await _RawClient.open(relay.boundPort!, 'GET /x HTTP/1.1\r\nHost: relay\r\n\r\n');
+    final other = await _RawClient.open(relay.boundPort!, _notFoundRequest);
 
     expect(health.text, startsWith('HTTP/1.1 200 OK\r\n'));
     expect(health.text.toLowerCase(), contains('connection: close'));
     expect(await other.statusLine(), 'HTTP/1.1 404 Not Found');
+  });
+
+  test('1000 refusals of one reason write the first line at once and one summary', () async {
+    const requests = 1000;
+    const batch = 50;
+    await startRelay(config: const RelayConfig(maxAcceptsPerSourcePer10s: requests, maxPendingPerSource: batch));
+    for (var sent = 0; sent < requests; sent += batch) {
+      final clients = await Future.wait([
+        for (var i = 0; i < batch; i++) _RawClient.open(relay.boundPort!, _notFoundRequest),
+      ]);
+      for (final client in clients) {
+        expect(await client.statusLine(), 'HTTP/1.1 404 Not Found');
+      }
+    }
+    Iterable<String> notFoundLines() => logLines.where((line) => line.startsWith('refused reason=not-found'));
+
+    expect(notFoundLines(), ['refused reason=not-found']);
+
+    await relay.stop();
+    expect(notFoundLines(), ['refused reason=not-found', 'refused reason=not-found suppressed=999 window=60s']);
   });
 
   test('a member beyond the group member cap is refused', () async {

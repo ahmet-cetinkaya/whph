@@ -12,6 +12,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 import 'group_log.dart';
 import 'http_request_head.dart';
 import 'owner_only.dart';
+import 'refusal_log.dart';
 import 'relay_config.dart';
 import 'trusted_proxy.dart';
 import 'web_socket_transport.dart';
@@ -256,6 +257,7 @@ final class RelayServer {
   );
   late final _handshakeBudget = _TokenBucket(ratePerSecond: config.handshakesPerSecond, burst: config.handshakeBurst);
   final _stores = <String, GroupLog>{};
+  late final _refusals = RefusalLog(_log);
 
   bool get isRunning => _listener != null;
   int? get boundPort => _listener?.port;
@@ -281,13 +283,16 @@ final class RelayServer {
     // A listener error closes the listener; onDone reports that, unless stop() closed it.
     listener.listen(
       _onAccept,
-      onError: (Object e) => _log('accept-error type=${e.runtimeType}'),
+      onError: (Object e) => _refusals.add('accept-error', 'type=${e.runtimeType}'),
       onDone: () => _onListenerDone(listener),
     );
     sweepNow();
     _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
+  /// Stops accepting, aborts every connection and writes the refusal
+  /// summaries of the current window. A handshake that fails while its
+  /// connection is being aborted can still log one refusal afterwards.
   Future<void> stop() async {
     final listener = _listener;
     _listener = null;
@@ -296,6 +301,7 @@ final class RelayServer {
     for (final connection in [..._connections]) {
       connection.abort();
     }
+    _refusals.flush();
   }
 
   /// Runs the dormancy and idle sweep over every group (FR-107,
@@ -312,6 +318,8 @@ final class RelayServer {
     if (!identical(_listener, listener)) return;
     _log('listener-closed');
     _listener = null;
+    // The process exits next, so the counts of this window are written now.
+    _refusals.flush();
     _listenerLost.complete();
   }
 
@@ -324,7 +332,7 @@ final class RelayServer {
       peer = socket.remoteAddress;
       limitSocketBuffers(socket, pendingSocketBufferBytes);
     } on Object catch (e) {
-      _log('accept-setup-error type=${e.runtimeType}');
+      _refusals.add('accept-setup-error', 'type=${e.runtimeType}');
       socket.destroy();
       return;
     }
@@ -337,7 +345,7 @@ final class RelayServer {
     try {
       await _serveAccepted(connection);
     } on Object catch (e) {
-      _log('connection-error type=${e.runtimeType}');
+      _refusals.add('connection-error', 'type=${e.runtimeType}');
       connection.abort();
     } finally {
       _connections.remove(connection);
@@ -375,7 +383,7 @@ final class RelayServer {
       case RequestHeadFailure.malformed:
         return _refuse(connection, input, _httpBadRequest, 'bad-request');
       case RequestHeadFailure.timeout:
-        _log('refused reason=head-timeout');
+        _logRefused('head-timeout');
         return _drop(connection, input);
       case RequestHeadFailure.closed:
         return _drop(connection, input);
@@ -415,7 +423,7 @@ final class RelayServer {
       idleFrameTimeout: config.idleFrameTimeout,
       sessionDeadline: config.sessionDeadline,
     );
-    if (transport == null) return _log('refused reason=bad-upgrade');
+    if (transport == null) return _logRefused('bad-upgrade');
     connection.transport = transport;
     if (connection.isAborted) return transport.abort();
     await _serveTransport(connection, transport, sourceKeyOf(client.address, sessionSourcePrefixBits));
@@ -427,7 +435,7 @@ final class RelayServer {
     String status,
     String reason,
   ) {
-    _log('refused reason=$reason');
+    _logRefused(reason);
     return respondAndClose(connection.socket, input, status);
   }
 
@@ -460,7 +468,7 @@ final class RelayServer {
     final victim = startedCount * 2 >= config.maxPendingConnections
         ? _pending.first
         : _pending.firstWhere((c) => !c.handshakeStarted, orElse: () => _pending.first);
-    _log('refused reason=evicted');
+    _logRefused('evicted');
     _leavePending(victim);
     victim.abort();
   }
@@ -519,7 +527,7 @@ final class RelayServer {
         acceptRemoteStatic: (_) => true,
       );
     } on Object catch (e) {
-      _log('refused reason=handshake type=${e.runtimeType}');
+      _logRefused('handshake', 'type=${e.runtimeType}');
       return;
     }
 
@@ -527,7 +535,7 @@ final class RelayServer {
       final admitted = _admit(channel, clientHelloBytes);
       if (admitted == null) return;
       final (hello, store) = admitted;
-      if (!_tryStartSession(source, store)) return _log('refused reason=connection-limit');
+      if (!_tryStartSession(source, store)) return _logRefused('connection-limit');
       try {
         _leavePending(connection);
         limitSocketBuffers(connection.socket, sessionSocketBufferBytes);
@@ -560,12 +568,12 @@ final class RelayServer {
 
   (Hello, GroupLog)? _admit(SecureChannel channel, Uint8List? clientHelloBytes) {
     if (clientHelloBytes == null || clientHelloBytes.length <= _tokenLength) {
-      _log('refused reason=hello-too-short');
+      _logRefused('hello-too-short');
       return null;
     }
     final token = Uint8List.sublistView(clientHelloBytes, clientHelloBytes.length - _tokenLength);
     if (!credentials.acceptsToken(token)) {
-      _log('refused reason=auth-failed');
+      _logRefused('auth-failed');
       return null;
     }
     final Hello hello;
@@ -575,22 +583,22 @@ final class RelayServer {
       if (decoded is! Hello) throw const MalformedMessageException('expected Hello');
       hello = decoded;
     } on Object {
-      _log('refused reason=bad-hello');
+      _logRefused('bad-hello');
       return null;
     }
     if (!GroupLog.isValidMemberId(hello.memberId)) {
-      _log('refused reason=bad-member-id');
+      _logRefused('bad-member-id');
       return null;
     }
     final GroupLog store;
     try {
       store = _storeFor(_hexEncode(token));
       if (!store.checkOrPin(hello.memberId, _hexEncode(Uint8List.fromList(channel.remoteStatic)))) {
-        _log('refused reason=pin-mismatch');
+        _logRefused('pin-mismatch');
         return null;
       }
     } on MemberCapExceeded {
-      _log('refused reason=member-cap');
+      _logRefused('member-cap');
       return null;
     }
     return (hello, store);
@@ -617,6 +625,10 @@ final class RelayServer {
   }
 
   void _log(String line) => log?.call(line);
+
+  /// Refusals can come from unauthenticated peers at any rate, so their lines
+  /// go through the rate-limited log.
+  void _logRefused(String reason, [String? detail]) => _refusals.add('refused reason=$reason', detail);
 }
 
 /// The store-and-forward session one client connection runs (FR-104).
