@@ -8,6 +8,11 @@ on:
         description: Release tag to build, for example v0.25.0
         required: true
         type: string
+      sha:
+        description: Full commit SHA the tag must resolve to (git rev-parse TAG^{commit}); empty skips the check
+        required: false
+        type: string
+        default: ''
   # A release published by hand.
   release:
     types: [published]
@@ -18,6 +23,11 @@ on:
         description: Release tag to build, for example v0.25.0
         required: true
         type: string
+      sha:
+        description: Full commit SHA the tag must resolve to (git rev-parse TAG^{commit}); empty skips the check
+        required: false
+        type: string
+        default: ''
 
 env:
   REGISTRY: ghcr.io
@@ -39,6 +49,23 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+
+      # A tag that was moved after the release, or a release run from a branch that moved past the tag, would
+      # publish code that was not released. To rebuild such a tag on purpose, run this workflow with no sha.
+      - name: Check that the tag resolves to the released commit
+        run: |
+          if [ -z "$EXPECTED_SHA" ]; then exit 0; fi
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::The sha input must be a full commit SHA (git rev-parse TAG^{commit})."
+            exit 1
+          fi
+          TAG_SHA=$(git rev-parse HEAD)
+          if [ "$TAG_SHA" != "$EXPECTED_SHA" ]; then
+            echo "::error::Tag $RELEASE_TAG resolves to $TAG_SHA, not to the released commit $EXPECTED_SHA."
+            exit 1
+          fi
+        env:
+          EXPECTED_SHA: ${{ inputs.sha }}
 
       - name: Log in to the Container registry
         uses: docker/login-action@e92390c5fb421da1463c202d546fed0ec5c39f20 # v3.1.0
