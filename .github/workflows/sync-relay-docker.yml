@@ -32,6 +32,7 @@ jobs:
       contents: read
     outputs:
       tags: ${{ steps.meta.outputs.tags }}
+      image-id: ${{ steps.build.outputs.imageid }}
 
     steps:
       # The build provenance names the run's ref and commit, so the run must be at the release tag.
@@ -99,6 +100,7 @@ jobs:
           IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
 
       - name: Build Docker image
+        id: build
         uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
         with:
           context: .
@@ -171,6 +173,25 @@ jobs:
 
       - name: Load the tested image
         run: docker load --input "$RUNNER_TEMP/relay-image.tar"
+
+      # The test step ran package code beside the Docker daemon before the image was saved, so every tag must still
+      # name the image the build step made. An image ID is a content hash: a replaced image cannot match it.
+      - name: Check that the loaded image is the built one
+        run: |
+          if ! [[ "$BUILT_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::The build step gave no image ID."
+            exit 1
+          fi
+          for tag in $IMAGE_TAGS; do
+            loaded_image_id=$(docker image inspect --format '{{.Id}}' "$tag")
+            if [ "$loaded_image_id" != "$BUILT_IMAGE_ID" ]; then
+              echo "::error::$tag is $loaded_image_id, not the built image $BUILT_IMAGE_ID."
+              exit 1
+            fi
+          done
+        env:
+          BUILT_IMAGE_ID: ${{ needs.build-and-test.outputs.image-id }}
+          IMAGE_TAGS: ${{ needs.build-and-test.outputs.tags }}
 
       - name: Log in to the Container registry
         uses: docker/login-action@e92390c5fb421da1463c202d546fed0ec5c39f20 # v3.1.0
