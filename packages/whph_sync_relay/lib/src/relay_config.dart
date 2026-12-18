@@ -29,6 +29,9 @@ final class RelayConfig {
     this.sessionDeadline = const Duration(minutes: 15),
     this.maxIngestEnvelopesPerSession = 20000,
     this.maxIngestBytesPerSession = 128 * 1024 * 1024,
+    this.maxIngestManifestsPerSession = 4096,
+    this.maxManifestsPerOrigin = 4096,
+    this.maxManifestsCoveringSeq = 4,
     this.maxRangesPerSeqSet = 1024,
     this.maxRangesPerGroup = 16384,
     this.maxTrackedSources = 4096,
@@ -96,8 +99,23 @@ final class RelayConfig {
   /// Most envelopes one session may push (FR-103 per-session ingest cap).
   final int maxIngestEnvelopesPerSession;
 
-  /// Most envelope bytes one session may push.
+  /// Most envelope and manifest bytes one session may push.
   final int maxIngestBytesPerSession;
+
+  /// Most manifests one session may offer that the log does not hold yet,
+  /// stored or dropped, since each costs a coverage check. The batch that
+  /// would pass it ends the session and changes no file.
+  final int maxIngestManifestsPerSession;
+
+  /// Most manifests one origin holds. An author signs at least one manifest
+  /// in each session that carries its own changes. A manifest past this is
+  /// stored only when it is the only cover of a held envelope.
+  final int maxManifestsPerOrigin;
+
+  /// Most stored manifests that may cover one seq. One valid manifest
+  /// verifies a seq, so the first ones stored win and a manifest that would
+  /// pass this is not stored.
+  final int maxManifestsCoveringSeq;
 
   /// Most ranges in one origin's covered or lost set. A legitimate author's
   /// covered set stays one or two ranges; every range costs time on each

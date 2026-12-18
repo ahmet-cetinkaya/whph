@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:test/test.dart';
+import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
@@ -30,6 +31,7 @@ void main() {
     required GroupLog store,
     required String memberId,
     X25519KeyPair? clientKey,
+    void Function(String line)? log,
   }) async {
     final (clientEnd, relayEnd) = InMemoryTransport.pair();
     final relayKey = await X25519KeyPair.fromPrivateKey(hexToBytes(credentials.staticKeyHex));
@@ -66,7 +68,8 @@ void main() {
     final decoded = SyncCodec.decode(helloBytes.sublist(0, helloBytes.length - 32));
     if (decoded is! Hello) throw Exception('expected Hello');
     store.checkOrPin(decoded.memberId, bytesToHex(clientStatic.publicKey));
-    final session = RelaySession(channel: relayChannel, store: store, memberId: decoded.memberId, config: store.config);
+    final session =
+        RelaySession(channel: relayChannel, store: store, memberId: decoded.memberId, config: store.config, log: log);
     final sessionRun = session.run(decoded);
     await Future<void>.delayed(Duration.zero);
     return (clientHandshake.$1, session, sessionRun);
@@ -122,9 +125,11 @@ void main() {
       };
 
   /// Pushes [batches] in one session of [store], in [group]. Every batch but
-  /// the last is acked; the last ends the session as malformed and leaves the
-  /// envelope files and the index as they were.
-  Future<void> expectLastBatchRefused(GroupLog store, Directory group, List<ChangeBatchMessage> batches) async {
+  /// the last is acked; the last ends the session as malformed, for [reason]
+  /// when one is given, and leaves the envelope files and the index as they
+  /// were.
+  Future<void> expectLastBatchRefused(GroupLog store, Directory group, List<ChangeBatchMessage> batches,
+      {String? reason}) async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final (channel, _, sessionRun) = await connectClient(credentials: credentials, store: store, memberId: 'A');
     expect(await channel.receive(), isA<HelloAck>());
@@ -137,7 +142,8 @@ void main() {
       expect(await channel.receive(), isA<BatchAck>());
     }
     final before = logFiles(group);
-    final refused = expectLater(sessionRun, throwsA(isA<MalformedMessageException>()));
+    final refused = expectLater(
+        sessionRun, throwsA(isA<MalformedMessageException>().having((e) => e.message, 'message', reason ?? anything)));
 
     await channel.send(batches.last);
     await refused;
@@ -299,6 +305,106 @@ void main() {
     expect(served, [(first, count), (second, 1)], reason: 'seq 2 of the second origin came from this member');
   });
 
+  test('manifest bytes alone push a session over the byte cap, and the batch changes no file', () async {
+    final group = Directory('${tempDir.path}/g');
+    final origin = originOf(2);
+    final envelopeBytes = envelopeFor(origin, 1, 'A').encode().length;
+    final store = GroupLog(group, RelayConfig(maxIngestBytesPerSession: envelopeBytes + 1000));
+    // Ten manifests of about 130 bytes each pass the 1 000 bytes left.
+    final batch = ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 1)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'A')],
+      manifests: [for (var to = 1; to <= 10; to++) _manifest(origin, 0, to)],
+    );
+
+    await expectLastBatchRefused(store, group, [batch], reason: 'per-session byte cap exceeded');
+  });
+
+  test('the batch whose new manifests pass the session cap changes no file, and held manifests do not count', () async {
+    final group = Directory('${tempDir.path}/g');
+    final store = GroupLog(group, const RelayConfig(maxIngestManifestsPerSession: 3));
+    final origin = originOf(2);
+    ChangeBatchMessage seqWithManifests(int seq, List<(int, int)> manifestRanges) => ChangeBatchMessage(
+          batchId: seq,
+          ranges: {
+            origin: [SeqRange(seq - 1, seq)]
+          },
+          envelopes: [envelopeFor(origin, seq, 'A')],
+          manifests: [for (final (from, to) in manifestRanges) _manifest(origin, from, to)],
+        );
+
+    await expectLastBatchRefused(
+        store,
+        group,
+        [
+          seqWithManifests(1, [(0, 1), (0, 2), (0, 3)]), // three new: the cap
+          seqWithManifests(2, [(0, 2), (0, 3)]), // held already
+          seqWithManifests(3, [(2, 3)]), // the fourth new one
+        ],
+        reason: 'per-session manifest cap exceeded');
+  });
+
+  test('a manifest past the origin cap that covers no bare envelope is dropped and the session goes on', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig(maxManifestsPerOrigin: 2));
+    final lines = <String>[];
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A', log: lines.add);
+    final origin = originOf(2);
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    expect(await channel.receive(), isA<ChangeBatchMessage>(), reason: 'the end marker');
+
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 2)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'A'), envelopeFor(origin, 2, 'A')],
+      manifests: [_manifest(origin, 0, 1), _manifest(origin, 1, 2), _manifest(origin, 0, 2)],
+    ));
+    expect(await channel.receive(), isA<BatchAck>());
+
+    expect(store.holdsManifest(origin, 0, 2), isFalse);
+    expect(lines, contains('manifests-dropped count=1'));
+  });
+
+  test('manifests the log drops are counted in one manifests-dropped line', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    final lines = <String>[];
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A', log: lines.add);
+    final origin = originOf(2);
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    expect(await channel.receive(), isA<ChangeBatchMessage>(), reason: 'the end marker');
+
+    // Six manifests cover seq 1; the cap keeps the first four. Copies of a
+    // dropped one in the same batch are checked and counted once.
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 1)]
+      },
+      envelopes: [envelopeFor(origin, 1, 'A')],
+      manifests: [
+        for (var to = 1; to <= 6; to++) _manifest(origin, 0, to),
+        _manifest(origin, 0, 6),
+        _manifest(origin, 0, 6)
+      ],
+    ));
+    expect(await channel.receive(), isA<BatchAck>());
+
+    expect(store.manifestsCovering(origin, 1), hasLength(4));
+    expect(lines, contains('manifests-dropped count=2'));
+  });
+
   test('a manifest that spans several batches is kept when one batch carries a covered envelope', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
@@ -431,6 +537,79 @@ void main() {
       await channelB.send(BatchAck(batch.batchId));
     }
     expect(batches, greaterThan(1));
+  });
+
+  void storeCovers(GroupLog store, OriginId origin, int seq, int covers) {
+    for (var from = seq - covers; from < seq; from++) {
+      final writer = ByteWriter();
+      _manifest(origin, from, seq).writeTo(writer);
+      expect(store.storeManifest(origin, from, seq, writer.take()), ManifestOutcome.stored);
+    }
+  }
+
+  Future<List<ChangeBatchMessage>> pullAll(SecureChannel channel, int envelopeCount) async {
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    final batches = <ChangeBatchMessage>[];
+    var received = 0;
+    while (received < envelopeCount) {
+      final batch = await channel.receive() as ChangeBatchMessage;
+      batches.add(batch);
+      received += batch.envelopes.length;
+      await channel.send(BatchAck(batch.batchId));
+    }
+    return batches;
+  }
+
+  bool carriesCoverOf(ChangeBatchMessage batch, int seq) =>
+      batch.manifests.any((manifest) => manifest.fromSeq < seq && seq <= manifest.toSeq);
+
+  test('a served batch carries at most the message limit of manifests and every seq still has a cover', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
+    store.checkOrPin('B', 'bb');
+    final origin = originOf(7);
+    final coversPerSeq = store.config.maxManifestsCoveringSeq;
+    final seqCount = SyncLimits.maxBatchChanges ~/ coversPerSeq + 1;
+    final seqs = [for (var i = 1; i <= seqCount; i++) i * coversPerSeq];
+    for (final seq in seqs) {
+      store.store(origin, seq, envelopeFor(origin, seq, 'A').encode());
+      storeCovers(store, origin, seq, coversPerSeq);
+    }
+    store.declareCoverage(origin, 0, seqs.last, present: seqs);
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+
+    final batches = await pullAll(channelB, seqs.length);
+
+    expect(batches, hasLength(greaterThan(1)));
+    for (final batch in batches) {
+      expect(batch.manifests.length, lessThanOrEqualTo(SyncLimits.maxBatchChanges));
+      for (final envelope in batch.envelopes) {
+        expect(carriesCoverOf(batch, envelope.originSeq), isTrue, reason: 'seq ${envelope.originSeq} has a cover');
+      }
+    }
+    expect([for (final batch in batches) ...batch.envelopes.map((e) => e.originSeq)], seqs);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('a log stored under a higher cover cap serves each seq with at most the current cap of covers', () async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final directory = Directory('${tempDir.path}/g');
+    final origin = originOf(8);
+    final older = GroupLog(directory, const RelayConfig(maxManifestsCoveringSeq: 6));
+    older.checkOrPin('B', 'bb');
+    older.store(origin, 6, envelopeFor(origin, 6, 'A').encode());
+    storeCovers(older, origin, 6, 6);
+    older.declareCoverage(origin, 0, 6, present: [6]);
+    older.persistIndex();
+    final store = GroupLog(directory, const RelayConfig(maxManifestsCoveringSeq: 2));
+    final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
+
+    final batches = await pullAll(channelB, 1);
+
+    expect(batches.single.manifests, hasLength(2));
+    expect(carriesCoverOf(batches.single, 6), isTrue);
   });
 
   test('a truncated stored frame is skipped and deleted, not served forever ', () async {

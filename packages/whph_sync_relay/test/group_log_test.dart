@@ -458,9 +458,9 @@ void main() {
       final log = openLog();
       pushRun(log, origin(1), 3);
       final wide = bytes(manifest(origin(1), 0, 3));
-      expect(log.storeManifest(origin(1), 0, 3, wide), isTrue);
-      expect(log.storeManifest(origin(1), 0, 3, wide), isFalse);
-      expect(log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2))), isTrue,
+      expect(log.storeManifest(origin(1), 0, 3, wide), ManifestOutcome.stored);
+      expect(log.storeManifest(origin(1), 0, 3, wide), ManifestOutcome.alreadyStored);
+      expect(log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2))), ManifestOutcome.stored,
           reason: 'a narrower range with the same start is a different key');
       expect(log.manifestsCovering(origin(1), 3).map((m) => (m.from, m.to)), [(0, 3)]);
       expect(log.manifestsCovering(origin(1), 2).length, 2);
@@ -482,6 +482,68 @@ void main() {
       log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2)));
       log.storeManifest(origin(1), 0, 1, bytes(manifest(origin(1), 0, 1)));
       expect(log.readEnvelope(origin(1), 1), isNull, reason: 'manifest bytes forced eviction');
+    });
+
+    test('an origin holds at most its manifest cap and the next one is dropped', () {
+      final log = openLog(const RelayConfig(maxManifestsPerOrigin: 3));
+      final author = origin(1);
+      ManifestOutcome storeSingle(int seq) =>
+          log.storeManifest(author, seq - 1, seq, bytes(manifest(author, seq - 1, seq)));
+
+      expect([for (var seq = 1; seq <= 4; seq++) storeSingle(seq)],
+          [ManifestOutcome.stored, ManifestOutcome.stored, ManifestOutcome.stored, ManifestOutcome.dropped]);
+      expect(log.manifestsCovering(author, 4), isEmpty);
+      expect(log.storeManifest(origin(2), 0, 1, bytes(manifest(origin(2), 0, 1))), ManifestOutcome.stored,
+          reason: 'the cap is per origin');
+    });
+
+    test('an origin at its manifest cap still stores the only cover of a held envelope', () {
+      final log = openLog(const RelayConfig(maxManifestsPerOrigin: 2));
+      final author = origin(1);
+      pushRun(log, author, 3);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      expect([storeRange(0, 1), storeRange(1, 2)], everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 2), ManifestOutcome.dropped, reason: 'seqs 1 and 2 already have a cover');
+      expect(storeRange(2, 3), ManifestOutcome.stored, reason: 'without it receivers refuse seq 3');
+      expect(log.manifestsCovering(author, 3), hasLength(1));
+    });
+
+    test('a manifest range that no message can carry is refused', () {
+      final log = openLog();
+      expect(() => log.storeManifest(origin(1), 0, 1001, bytes(manifest(origin(1), 0, 1))), throwsArgumentError);
+      expect(() => log.storeManifest(origin(1), 3, 3, bytes(manifest(origin(1), 0, 1))), throwsArgumentError);
+    });
+
+    test('a fifth manifest covering one seq is dropped, and ranges that only touch do not count', () {
+      final log = openLog();
+      final author = origin(1);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      // Each of these covers seq 3.
+      expect([storeRange(0, 3), storeRange(1, 3), storeRange(2, 3), storeRange(2, 4)],
+          everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 5), ManifestOutcome.dropped);
+      expect(storeRange(3, 5), ManifestOutcome.stored, reason: '(3, 5] starts after seq 3, so seq 4 has two');
+      expect(log.manifestsCovering(author, 3), hasLength(4));
+    });
+
+    test('two manifests that meet at one seq each cover only their own side of it', () {
+      final log = openLog(const RelayConfig(maxManifestsCoveringSeq: 2));
+      final author = origin(1);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      expect([storeRange(0, 2), storeRange(2, 4)], everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 4), ManifestOutcome.stored, reason: 'no seq of (0, 4] is covered twice yet');
+    });
+
+    test('the manifest caps default to 4 096 per session and per origin, and 4 per seq', () {
+      const defaults = RelayConfig();
+      expect((defaults.maxIngestManifestsPerSession, defaults.maxManifestsPerOrigin, defaults.maxManifestsCoveringSeq),
+          (4096, 4096, 4));
     });
   });
 

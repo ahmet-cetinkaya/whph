@@ -669,6 +669,7 @@ final class RelaySession {
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
+  int _ingestedManifests = 0;
   int _generation = 0;
 
   Iterator<(OriginId, int)>? _pending;
@@ -825,7 +826,9 @@ final class RelaySession {
       }
       final needed = envelope.node == memberId ? const <OriginManifest>[] : _manifestsFor(origin, seq, manifests.keys);
       final size = frame!.length + needed.fold<int>(0, (sum, m) => sum + _manifestSize(m));
-      if (items.isNotEmpty && bytes + size > _batchByteBudget) {
+      final overByteBudget = bytes + size > _batchByteBudget;
+      final overManifestLimit = manifests.length + needed.length > SyncLimits.maxBatchChanges;
+      if (items.isNotEmpty && (overByteBudget || overManifestLimit)) {
         _carried = next;
         break;
       }
@@ -887,9 +890,14 @@ final class RelaySession {
     }
   }
 
+  /// Returns the stored manifests that cover [seq] and are not in [already].
+  /// A log stored under a higher [RelayConfig.maxManifestsCoveringSeq] can hold
+  /// more covers; serving at most the cap keeps every seq inside one batch's
+  /// manifest limit, so a batch always makes progress.
   List<OriginManifest> _manifestsFor(OriginId origin, int seq, Iterable<(OriginId, int, int)> already) {
     final found = <OriginManifest>[];
     for (final ref in store.manifestsCovering(origin, seq)) {
+      if (found.length == config.maxManifestsCoveringSeq) break;
       if (already.contains((origin, ref.from, ref.to))) continue;
       final bytes = store.readManifest(ref);
       if (bytes == null) continue;
@@ -917,16 +925,12 @@ final class RelaySession {
         (origin: envelope.origin, seq: envelope.originSeq, frame: envelope.encode()),
     ];
     try {
+      final manifests = _newManifests(batch);
       final plan = store.planBatch(frames, batch.ranges);
-      _countIngest(plan);
+      _countIngest(plan, batch.manifests, manifests);
       store.storeBatch(plan);
-      for (final manifest in batch.manifests) {
-        if (!_declared(batch, manifest)) continue;
-        final writer = ByteWriter();
-        manifest.writeTo(writer);
-        store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
-      }
       store.persistIndex();
+      _storeManifests(manifests);
     } on ArgumentError {
       throw const MalformedMessageException('sequence outside the accepted range');
     } on OriginCapExceeded {
@@ -936,11 +940,14 @@ final class RelaySession {
     }
   }
 
-  /// Counts a batch toward the session's ingest caps. Every pushed byte
-  /// counts; only stored envelopes count toward the envelope cap, because a
-  /// refused duplicate or refused re-push costs the relay no disk.
-  void _countIngest(BatchPlan plan) {
-    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length);
+  /// Counts a batch toward the session's ingest caps before anything of it
+  /// is written. Every pushed envelope and manifest byte counts. Only stored
+  /// envelopes count toward the envelope cap, because a refused duplicate or
+  /// refused re-push costs the relay no disk. Every new manifest counts
+  /// toward the manifest cap, stored or dropped.
+  void _countIngest(BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
+    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length) +
+        received.fold(0, (sum, manifest) => sum + _manifestSize(manifest));
     if (_ingestedBytes > config.maxIngestBytesPerSession) {
       throw const MalformedMessageException('per-session byte cap exceeded');
     }
@@ -948,6 +955,38 @@ final class RelaySession {
     if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
       throw const MalformedMessageException('per-session envelope cap exceeded');
     }
+    _ingestedManifests += newManifests.length;
+    if (_ingestedManifests > config.maxIngestManifestsPerSession) {
+      throw const MalformedMessageException('per-session manifest cap exceeded');
+    }
+  }
+
+  /// The manifests of [batch] that cover one of its envelopes and that the
+  /// log does not hold, the first of each range only. Each costs a coverage
+  /// check, so only these are counted and stored. One held here and pruned
+  /// by the batch's own eviction covers no held envelope, so skipping it
+  /// loses nothing.
+  List<OriginManifest> _newManifests(ChangeBatchMessage batch) {
+    final byRange = <(OriginId, int, int), OriginManifest>{};
+    for (final manifest in batch.manifests) {
+      if (!_declared(batch, manifest)) continue;
+      if (store.holdsManifest(manifest.origin, manifest.fromSeq, manifest.toSeq)) continue;
+      byRange.putIfAbsent((manifest.origin, manifest.fromSeq, manifest.toSeq), () => manifest);
+    }
+    return byRange.values.toList();
+  }
+
+  /// Stores the new manifests of a batch (see [_newManifests]). The ones the
+  /// log drops are counted in one `manifests-dropped` line.
+  void _storeManifests(List<OriginManifest> manifests) {
+    var dropped = 0;
+    for (final manifest in manifests) {
+      final writer = ByteWriter();
+      manifest.writeTo(writer);
+      final outcome = store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
+      if (outcome == ManifestOutcome.dropped) dropped++;
+    }
+    if (dropped > 0) log?.call('manifests-dropped count=$dropped');
   }
 
   /// A manifest is kept when it covers an envelope pushed in the same batch.

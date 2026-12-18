@@ -478,29 +478,75 @@ final class GroupLog {
     return (changed: changed, superseded: superseded);
   }
 
-  /// Stores one author-signed manifest, keyed by its declared range. Returns
-  /// false when that range is already stored.
-  bool storeManifest(OriginId origin, int from, int to, Uint8List bytes) {
+  /// Stores one author-signed manifest, keyed by its declared range. First
+  /// write wins: a range already stored is kept. A manifest is dropped when a
+  /// seq it covers already has [RelayConfig.maxManifestsCoveringSeq] covers,
+  /// or when its origin holds [RelayConfig.maxManifestsPerOrigin] and it is
+  /// not the only cover of a held envelope. Receivers refuse an envelope
+  /// without a manifest, and the author never pushes it again, so that one is
+  /// always kept.
+  ManifestOutcome storeManifest(OriginId origin, int from, int to, Uint8List bytes) {
+    if (from < 0 || to <= from || to - from > SyncLimits.maxBatchChanges) {
+      throw ArgumentError('invalid manifest range ($from, $to]');
+    }
     final state = _stateFor(origin);
-    if (state.manifests.any((m) => m.from == from && m.to == to)) return false;
+    if (state.manifests.containsKey((from, to))) return ManifestOutcome.alreadyStored;
+    final depths = _coverDepths(state.manifests.values, from, to);
+    final atOriginCap = state.manifests.length >= config.maxManifestsPerOrigin;
+    if (depths.any((depth) => depth >= config.maxManifestsCoveringSeq) ||
+        (atOriginCap && !_coversBareEnvelope(state, from, depths))) {
+      return ManifestOutcome.dropped;
+    }
     final file = File('${_originDir(origin).path}/${_seqName(from)}-${_seqName(to)}$_manifestSuffix');
     _writeAtomic(file, bytes);
-    state.manifests.add(_ManifestRef(from, to, file, bytes.length));
+    state.manifests[(from, to)] = _ManifestRef(from, to, file, bytes.length);
     _totalBytes += bytes.length;
     _evictOldestIfNeeded();
-    return true;
+    return ManifestOutcome.stored;
+  }
+
+  /// Whether the log holds the manifest of [origin] for `(from, to]`.
+  bool holdsManifest(OriginId origin, int from, int to) => _origins[origin]?.manifests.containsKey((from, to)) ?? false;
+
+  /// How many of [manifests] cover each seq of `(from, to]`, in seq order.
+  /// One pass with a step at each covered run's ends, no sort.
+  static List<int> _coverDepths(Iterable<_ManifestRef> manifests, int from, int to) {
+    final steps = List<int>.filled(to - from + 1, 0);
+    for (final manifest in manifests) {
+      final lo = math.max(manifest.from, from);
+      final hi = math.min(manifest.to, to);
+      if (lo >= hi) continue;
+      // Covers seqs lo + 1 to hi, which sit at index lo - from to hi - from - 1.
+      steps[lo - from]++;
+      steps[hi - from]--;
+    }
+    final depths = List<int>.filled(to - from, 0);
+    var depth = 0;
+    for (var index = 0; index < depths.length; index++) {
+      depth += steps[index];
+      depths[index] = depth;
+    }
+    return depths;
+  }
+
+  /// Whether a seq of `(from, from + depths.length]` that no manifest covers
+  /// in [depths] has its envelope held in [state].
+  static bool _coversBareEnvelope(_OriginState state, int from, List<int> depths) {
+    for (var index = 0; index < depths.length; index++) {
+      if (depths[index] == 0 && state.entries.containsKey(from + 1 + index)) return true;
+    }
+    return false;
   }
 
   /// Stored manifests of [origin] whose range contains [seq].
   List<ManifestRef> manifestsCovering(OriginId origin, int seq) => [
-        for (final m in _origins[origin]?.manifests ?? const <_ManifestRef>[])
+        for (final m in _origins[origin]?.manifests.values ?? const <_ManifestRef>[])
           if (seq > m.from && seq <= m.to) ManifestRef(origin, m.from, m.to, m.size),
       ];
 
   Uint8List? readManifest(ManifestRef ref) {
-    final stored = _origins[ref.origin]?.manifests.where((m) => m.from == ref.from && m.to == ref.to);
-    if (stored == null || stored.isEmpty) return null;
-    return _readOrNull(stored.first.file);
+    final stored = _origins[ref.origin]?.manifests[(ref.from, ref.to)];
+    return stored == null ? null : _readOrNull(stored.file);
   }
 
   /// Seqs of [origin] whose envelope the log holds, ascending.
@@ -658,7 +704,7 @@ final class GroupLog {
 
   void _pruneManifests() {
     for (final state in _origins.values) {
-      state.manifests.removeWhere((m) {
+      state.manifests.removeWhere((_, m) {
         if (_hasSeqIn(state.seqs, m.from, m.to)) return false;
         _totalBytes -= m.size;
         try {
@@ -970,7 +1016,7 @@ final class GroupLog {
       final to = parts.length == 2 ? int.tryParse(parts[1]) : null;
       if (from == null || to == null) return;
       final size = file.lengthSync();
-      state.manifests.add(_ManifestRef(from, to, file, size));
+      state.manifests[(from, to)] = _ManifestRef(from, to, file, size);
       _totalBytes += size;
     }
   }
@@ -1037,6 +1083,9 @@ final class BatchPlan {
   final int storedCount;
 }
 
+/// What [GroupLog.storeManifest] did with a manifest.
+enum ManifestOutcome { stored, alreadyStored, dropped }
+
 /// A manifest the log holds, named by its declared range.
 final class ManifestRef {
   const ManifestRef(this.origin, this.from, this.to, this.size);
@@ -1085,7 +1134,9 @@ final class _OriginState {
 
   final List<int> seqs = [];
   final Map<int, _Entry> entries = {};
-  final List<_ManifestRef> manifests = [];
+
+  /// Stored manifests, keyed by their declared range `(from, to)`.
+  final Map<(int, int), _ManifestRef> manifests = {};
   final SeqSet covered;
   final SeqSet lost;
 
