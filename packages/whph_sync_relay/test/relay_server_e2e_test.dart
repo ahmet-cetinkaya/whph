@@ -85,6 +85,19 @@ Future<T> _withinTwoAttempts<T>(Future<T> Function() attempt) async {
   }
 }
 
+/// Loopback limits with a group dormant a moment after its last activity, so a
+/// sweep has a write due without waiting 30 days.
+const _dormantAtOnce = RelayConfig(
+  dormantAfter: Duration(milliseconds: 1),
+  minSecondsBetweenHandshakesPerSource: 0,
+  maxAcceptsPerSourcePer10s: _loopbackAccepts,
+  maxPendingPerSource: _loopbackPending,
+  maxConnectionsPerSource: _loopbackSessions,
+);
+
+/// Root writes into a read-only directory, so permission tests cannot run as root.
+final _runsAsRoot = Process.runSync('id', ['-u']).stdout.toString().trim() == '0';
+
 const _procTcpTables = ['/proc/net/tcp', '/proc/net/tcp6'];
 const _closedSocketInode = '0';
 
@@ -147,9 +160,10 @@ void main() {
       maxPendingPerSource: _loopbackPending,
       maxConnectionsPerSource: _loopbackSessions,
     ),
+    Set<String> tokens = const {tokenHex},
   }) async {
     relay = RelayServer(
-      credentials: RelayCredentials(staticKeyHex: toHex(relayKeyBytes), tokens: {tokenHex}),
+      credentials: RelayCredentials(staticKeyHex: toHex(relayKeyBytes), tokens: tokens),
       stateDirectory: Directory('${tempDir.path}/state'),
       config: config,
       port: 0,
@@ -669,6 +683,29 @@ void main() {
     expect(notFoundLines(), ['refused reason=not-found', 'refused reason=not-found suppressed=999 window=60s']);
   });
 
+  test('an unreadable index takes out only its own group, and one over a range cap loads with a log line', () async {
+    void writeIndex(String group, List<List<int>> covered) {
+      final dir = Directory('${tempDir.path}/state/$group')..createSync(recursive: true);
+      File('${dir.path}/index.json').writeAsStringSync(jsonEncode({
+        '02' * 16: {'covered': covered, 'lost': []}
+      }));
+    }
+
+    writeIndex('unordered', [
+      [5, 6],
+      [1, 2]
+    ]);
+    writeIndex('over-cap', [
+      [1, 1],
+      [3, 3]
+    ]);
+    await startRelay(config: const RelayConfig(maxRangesPerSeqSet: 1));
+
+    await (await connect('A')).close();
+
+    expect(logLines, containsAll(['group-unreadable type=StateError', 'index-over-cap']));
+  });
+
   test('a member beyond the group member cap is refused', () async {
     await startRelay(
         config: const RelayConfig(
@@ -743,20 +780,24 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
   }
 
-  /// Receives and acks batches until the relay is quiet; returns what it sent.
-  Future<List<ChangeEnvelope>> drain(SecureChannel channel) async {
-    final received = <ChangeEnvelope>[];
+  /// Receives and acks batches until the relay is quiet; returns them.
+  Future<List<ChangeBatchMessage>> drainBatches(SecureChannel channel) async {
+    final received = <ChangeBatchMessage>[];
     try {
       while (true) {
         final message = await channel.receive().timeout(const Duration(milliseconds: 400));
         if (message is! ChangeBatchMessage) continue;
-        received.addAll(message.envelopes);
+        received.add(message);
         await channel.send(BatchAck(message.batchId));
       }
     } on TimeoutException {
       return received;
     }
   }
+
+  /// Receives and acks batches until the relay is quiet; returns what it sent.
+  Future<List<ChangeEnvelope>> drain(SecureChannel channel) async =>
+      [for (final batch in await drainBatches(channel)) ...batch.envelopes];
 
   /// Opens a session and returns the relay's vector, then drains its batches.
   Future<(Map<OriginId, int>, List<ChangeEnvelope>)> sync(String member, {Map<OriginId, int>? vector}) async {
@@ -851,7 +892,8 @@ void main() {
 
   test('the relay tells a lagging member which ranges it lost and never skips them', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
@@ -876,7 +918,8 @@ void main() {
 
   test('a member that closes the gap by LAN stops seeing it', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
@@ -898,7 +941,7 @@ void main() {
     final size = envelope(originOf(10), 1, 'A').encode().length;
     await startRelay(
         config: RelayConfig(
-      logBytesLimit: size * 3,
+      logBytesLimit: GroupLog.diskCost(size) * 3,
       maxIngestEnvelopesPerSession: 8,
       minSecondsBetweenHandshakesPerSource: 0,
       maxAcceptsPerSourcePer10s: _loopbackAccepts,
@@ -927,7 +970,8 @@ void main() {
 
   test('a lost range that has room again is re-pushed by the author and delivered to the lagging member', () async {
     final size = envelope(originOf(11), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 3, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 3, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(11);
     await sync('slow');
     await authorSession('A', origin, 4); // seq 1 is evicted for slow
@@ -942,6 +986,83 @@ void main() {
     final (_, refill) = await sync('slow');
     expect(refill.map((e) => e.originSeq), contains(1));
   });
+
+  // RELAY_MANIFEST_CAP=4096 runs this at the default caps: about 5 000 synced
+  // writes, too slow for every run.
+  test('an author at its manifest caps still syncs a new envelope end to end', () async {
+    final cap = int.tryParse(Platform.environment['RELAY_MANIFEST_CAP'] ?? '') ?? 8;
+    await startRelay(
+        config: RelayConfig(
+      minSecondsBetweenHandshakesPerSource: 0,
+      maxAcceptsPerSourcePer10s: _loopbackAccepts,
+      maxPendingPerSource: _loopbackPending,
+      maxConnectionsPerSource: _loopbackSessions,
+      maxManifestsPerOrigin: cap,
+      maxIngestManifestsPerSession: cap,
+    ));
+    final origin = originOf(12);
+    OriginManifest manifestOf(int from, int to) =>
+        OriginManifest(origin: origin, fromSeq: from, toSeq: to, hashes: [Uint8List(32)], sig: Uint8List(64));
+    // Each held seq carries its own manifest, as an author that signs every
+    // session's few changes leaves them.
+    ChangeBatchMessage heldSeqs(int batchId, List<int> seqs) => ChangeBatchMessage(
+          batchId: batchId,
+          ranges: {
+            origin: [SeqRange(seqs.first - 1, seqs.last)]
+          },
+          envelopes: [for (final seq in seqs) envelope(origin, seq, 'A')],
+          manifests: [for (final seq in seqs) manifestOf(seq - 1, seq)],
+        );
+    final nextSeq = ChangeBatchMessage(
+      batchId: 99,
+      ranges: {
+        origin: [SeqRange(cap, cap + 1)]
+      },
+      envelopes: [envelope(origin, cap + 1, 'A')],
+      manifests: [manifestOf(cap, cap + 1)],
+    );
+    Map<String, List<int>> logFiles() => {
+          for (final file in groupDir().listSync(recursive: true).whereType<File>())
+            if (file.path.contains('/log/') || file.path.endsWith('/index.json')) file.path: file.readAsBytesSync(),
+        };
+    await sync('slow'); // a member that stays away keeps every envelope held
+
+    // The author reads only the end marker: a timed-out read left pending by
+    // drain would swallow the next ack.
+    Future<void> receiveEndMarker(SecureChannel channel) async =>
+        expect(await channel.receive(), isA<ChangeBatchMessage>().having((b) => b.envelopes, 'envelopes', isEmpty));
+
+    final first = await connect('A');
+    await sendRegistryAndVector(first);
+    await receiveEndMarker(first);
+    // Small batches keep each store well under the idle frame timeout.
+    const perBatch = 25;
+    for (var batchStart = 1; batchStart <= cap; batchStart += perBatch) {
+      await first.send(
+          heldSeqs(batchStart, [for (var seq = batchStart; seq < min(batchStart + perBatch, cap + 1); seq++) seq]));
+      expect(await first.receive(), isA<BatchAck>());
+    }
+    final before = logFiles();
+    await first.send(nextSeq);
+    await expectLater(first.receive(), throwsA(anything), reason: 'the new manifest past the cap ends the session');
+    expect(logFiles(), before, reason: 'the refused batch changes no file');
+
+    final second = await connect('A');
+    await sendRegistryAndVector(second);
+    await receiveEndMarker(second);
+    await second.send(nextSeq);
+    expect(await second.receive(), isA<BatchAck>());
+    await second.close();
+
+    final slow = await connect('slow');
+    await sendRegistryAndVector(slow);
+    final served = await drainBatches(slow);
+    await slow.close();
+    final newest = served.singleWhere((batch) => batch.envelopes.any((e) => e.originSeq == cap + 1));
+    expect(newest.manifests.where((m) => m.origin == origin && m.coversSeq(cap + 1)), isNotEmpty,
+        reason: 'receivers refuse an envelope that arrives without a manifest');
+    expect(logLines, contains('session-error type=MalformedMessageException'));
+  }, timeout: const Timeout(Duration(minutes: 20)));
 
   test('dropping 40 clients mid-session leaves no sockets open', () async {
     if (!File(_procTcpTables.first).existsSync()) return markTestSkipped('needs /proc/net/tcp');
@@ -1017,6 +1138,41 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 50));
     await sync('A');
     expect(members.readAsStringSync(), isNot(first), reason: 'last_seen moves on every session, not only at pin time');
+  });
+
+  test('a group whose directory turns read-only is logged by the sweep, and the other groups are still swept',
+      () async {
+    const otherToken = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+    await startRelay(config: _dormantAtOnce, tokens: {tokenHex, otherToken});
+    await sync('A');
+    final stuck = groupDir();
+    await (await connect('B', token: hex(otherToken))).close();
+    final other = stuck.parent.listSync().whereType<Directory>().singleWhere((dir) => dir.path != stuck.path);
+    await Future<void>.delayed(const Duration(milliseconds: 100)); // both groups are now due to be marked dormant
+
+    Process.runSync('chmod', ['555', stuck.path]);
+    try {
+      relay.sweepNow();
+    } finally {
+      Process.runSync('chmod', ['700', stuck.path]);
+    }
+
+    expect(logLines, contains('sweep-error type=PathAccessException'));
+    expect(File('${other.path}/meta.json').readAsStringSync(), contains('"dormant_noted":true'));
+  }, skip: _runsAsRoot ? 'root writes into a read-only directory' : false);
+
+  test('a relay whose first sweep fails for one group still binds and serves', () async {
+    final stuck = GroupLog(Directory('${tempDir.path}/state/stuck'), const RelayConfig())
+      ..backdateLastSessionForTest(const Duration(days: 35));
+    // Opening a group makes its directory writable again (chmod 700), so a
+    // directory where the sweep writes meta.json's temporary file blocks the write.
+    Directory('${stuck.directory.path}/meta.json.tmp').createSync();
+
+    await startRelay();
+    final (vector, _) = await sync('A');
+
+    expect(vector, isEmpty);
+    expect(logLines, contains('sweep-error type=FileSystemException'));
   });
 
   test('a sweep marks an idle group dormant at 30 days', () async {

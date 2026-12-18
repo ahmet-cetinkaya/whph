@@ -66,16 +66,26 @@ final class GroupLog {
   /// Most gap ranges one `RelayGap` message reports.
   static const maxGapRanges = 1024;
 
+  /// The file system block a log file is charged in.
+  static const diskBlockBytes = 4096;
+
+  /// What a file of [length] bytes costs against [RelayConfig.logBytesLimit]:
+  /// whole blocks, at least one. Many small files then cannot take more disk
+  /// than the limit allows.
+  static int diskCost(int length) => math.max(1, (length + diskBlockBytes - 1) ~/ diskBlockBytes) * diskBlockBytes;
+
   Map<String, int> _evictedPerMember = {};
   DateTime? _lastCompletedSession;
+  late DateTime _createdAt;
   bool _dormantNoted = false;
 
   Map<String, _Member> _members = {};
   final Map<OriginId, _OriginState> _origins = {};
   final Map<String, OriginRegistration> _registrations = {};
-  int _totalBytes = 0;
+  int _chargedBytes = 0;
   int _insertionCounter = 0;
   int _acksSinceFlush = 0;
+  bool _membersChanged = false;
   bool _indexDirty = false;
 
   /// Set when the cap forced an eviction or refused a re-push; while it is on
@@ -92,24 +102,23 @@ final class GroupLog {
 
   DateTime? get lastCompletedSession => _lastCompletedSession;
 
-  /// Newest sign of life: a completed session or a member connecting.
-  DateTime? get _lastActivity {
+  /// What the log's files cost against [RelayConfig.logBytesLimit] (see [diskCost]).
+  int get chargedBytes => _chargedBytes;
+
+  /// Newest sign of life: a completed session or a member connecting. A
+  /// group without either, such as one whose pins were all collected before
+  /// any session completed, counts from its creation (D15).
+  DateTime get _lastActivity {
     var newest = _lastCompletedSession;
     for (final member in _members.values) {
       if (newest == null || member.lastSeen.isAfter(newest)) newest = member.lastSeen;
     }
-    return newest;
+    return newest ?? _createdAt;
   }
 
-  bool get isDormant {
-    final last = _lastActivity;
-    return last != null && DateTime.now().difference(last) > config.dormantAfter;
-  }
+  bool get isDormant => DateTime.now().difference(_lastActivity) > config.dormantAfter;
 
-  bool get isReclaimable {
-    final last = _lastActivity;
-    return last != null && DateTime.now().difference(last) > config.reclaimAfter;
-  }
+  bool get isReclaimable => DateTime.now().difference(_lastActivity) > config.reclaimAfter;
 
   bool get isDormantNoted => _dormantNoted;
 
@@ -241,9 +250,9 @@ final class GroupLog {
     if (changed) _countAck();
   }
 
+  /// Writes members.json when a member changed since it was last written.
   void flushCursors() {
-    _acksSinceFlush = 0;
-    _writeMembers();
+    if (_membersChanged) _writeMembers();
   }
 
   // --- coverage and the relay vector ---------------------------------------------
@@ -296,16 +305,24 @@ final class GroupLog {
   /// relay already delivered and compacted, is ignored. Returns whether the
   /// frame was stored.
   bool store(OriginId origin, int seq, Uint8List frame) {
-    if (seq < 1 || seq > maxSeq) throw ArgumentError.value(seq, 'seq', 'outside 1..2^53-1');
+    _checkSeq(seq);
+    final stored = _store(origin, seq, frame, refillsAllowed: true);
+    _evictOldestIfNeeded();
+    return stored;
+  }
+
+  /// Stores one envelope as [store] does, without evicting. A re-push of a
+  /// lost seq is stored only when [refillsAllowed] and the log has room for it.
+  bool _store(OriginId origin, int seq, Uint8List frame, {required bool refillsAllowed}) {
     final state = _stateFor(origin);
     if (state.entries.containsKey(seq)) return false;
-    if (state.covered.contains(seq) && !state.lost.contains(seq)) return false;
+    if (state.isSettled(seq)) return false;
     // A re-push of lost data is stored only while the cap has room; if it
     // evicted the oldest data again the two would trade places forever and the
     // lagging member would never settle. Otherwise the member keeps its gap
     // status until it syncs by LAN.
     final refill = state.lost.contains(seq);
-    if (refill && _totalBytes + frame.length > config.logBytesLimit) {
+    if (refill && (!refillsAllowed || _chargedBytes + diskCost(frame.length) > config.logBytesLimit)) {
       _capPressure = true;
       return false;
     }
@@ -314,12 +331,10 @@ final class GroupLog {
     _writeAtomic(file, frame);
     state.entries[seq] = _Entry(file, frame.length, ++_insertionCounter);
     _insertSorted(state.seqs, seq);
-    state.covered.add(seq);
-    state.lost.remove(seq);
+    state.markStored(seq);
     if (refill) _rewindDeliveryBelow(origin, seq);
-    _totalBytes += frame.length;
+    _chargedBytes += diskCost(frame.length);
     _indexDirty = true;
-    _evictOldestIfNeeded();
     return true;
   }
 
@@ -338,45 +353,209 @@ final class GroupLog {
   }
 
   /// Records that the author declared `(from, to]` of [origin] in a batch that
-  /// carried envelopes for [present]. The other seqs in the range are
-  /// superseded cells, not missing data, so they stop counting as lost; seqs
-  /// in [present] that the cap evicted again keep counting as lost.
+  /// carried envelopes for [present] (see [_OriginState.declare]).
   void declareCoverage(OriginId origin, int from, int to, {Iterable<int> present = const []}) {
-    if (from < 0 || to <= from || to > maxSeq) throw ArgumentError('invalid range ($from, $to]');
-    final state = _stateFor(origin);
-    state.covered.addRange(from + 1, to);
-    var holeStart = from + 1;
-    for (final seq in (present.where((s) => s > from && s <= to).toList()..sort())) {
-      state.lost.removeRange(holeStart, seq - 1);
-      holeStart = seq + 1;
-    }
-    state.lost.removeRange(holeStart, to);
-    _indexDirty = true;
+    if (_stateFor(origin).declare(from, to, present)) _indexDirty = true;
   }
 
-  /// Stores one author-signed manifest, keyed by its declared range. Returns
-  /// false when that range is already stored.
-  bool storeManifest(OriginId origin, int from, int to, Uint8List bytes) {
+  /// Tries one pushed batch, its envelopes [frames] in order and its declared
+  /// [ranges], on copies of the sets it touches. It writes nothing, so a
+  /// refused batch leaves the log as it was. Throws [ArgumentError] for a seq
+  /// outside 1..2^53-1, [OriginCapExceeded] for an origin past the cap, and
+  /// [RangeCapExceeded] when the batch would grow a seq set or the group past
+  /// a range cap.
+  ///
+  /// The batch's re-pushes of lost seqs are all stored or all refused: stored
+  /// only when every envelope the batch stores fits under the byte limit
+  /// together. One answer for the batch lets the trial and [storeBatch] reach
+  /// the same sets, and the envelopes of a refill never cause an eviction.
+  BatchPlan planBatch(List<PushedFrame> frames, Map<OriginId, List<SeqRange>> ranges) {
+    final trial = <OriginId, _OriginState>{};
+    _OriginState trialStateOf(OriginId origin) => trial.putIfAbsent(origin, () {
+          final current = _origins[origin];
+          if (current != null) return current.copyRanges();
+          final newOrigins = trial.keys.where((key) => !_origins.containsKey(key)).length;
+          if (_origins.length + newOrigins >= maxOrigins) throw OriginCapExceeded(_origins.length);
+          return _OriginState();
+        });
+
+    var storedCount = 0;
+    var storedBytes = 0;
+    final refills = <PushedFrame>[];
+    for (final pushed in frames) {
+      _checkSeq(pushed.seq);
+      final state = trialStateOf(pushed.origin);
+      final held = _origins[pushed.origin]?.entries.containsKey(pushed.seq) ?? false;
+      if (held || state.isSettled(pushed.seq)) continue;
+      storedBytes += diskCost(pushed.frame.length);
+      if (state.lost.contains(pushed.seq)) {
+        refills.add(pushed);
+        continue;
+      }
+      state.markStored(pushed.seq);
+      storedCount++;
+    }
+    final refillsStored = refills.isNotEmpty && _chargedBytes + storedBytes <= config.logBytesLimit;
+    if (refillsStored) {
+      for (final refill in refills) {
+        trialStateOf(refill.origin).markStored(refill.seq);
+      }
+      storedCount += refills.length;
+    }
+    final seqsByOrigin = _seqsByOrigin(frames);
+    _declare(seqsByOrigin, ranges, trialStateOf);
+    _checkRangeCaps(trial);
+    return BatchPlan._(frames, seqsByOrigin, ranges, refillsStored: refillsStored, storedCount: storedCount);
+  }
+
+  /// Writes a batch that [planBatch] tried, with nothing stored in between:
+  /// its envelopes, then its declared ranges, then the evictions it needs.
+  ///
+  /// The log may pass its byte limit by one batch until the evictions run.
+  /// Evicting only after the declare means the batch's declared holes are
+  /// covered, so seqs the batch itself loses join one lost range instead of
+  /// one range each. A held seq the batch declared superseded is not lost
+  /// when it is evicted: the author said it carries nothing to sync.
+  void storeBatch(BatchPlan plan) {
+    for (final pushed in plan.frames) {
+      _store(pushed.origin, pushed.seq, pushed.frame, refillsAllowed: plan._refillsStored);
+    }
+    final declared = _declare(plan._seqsByOrigin, plan._ranges, _stateFor);
+    if (declared.changed) _indexDirty = true;
+    _evictOldestIfNeeded(supersededByBatch: declared.superseded);
+  }
+
+  static Map<OriginId, List<int>> _seqsByOrigin(List<PushedFrame> frames) {
+    final seqs = <OriginId, List<int>>{};
+    for (final pushed in frames) {
+      seqs.putIfAbsent(pushed.origin, () => []).add(pushed.seq);
+    }
+    return seqs;
+  }
+
+  static void _checkSeq(int seq) {
+    if (seq < 1 || seq > maxSeq) throw ArgumentError.value(seq, 'seq', 'outside 1..2^53-1');
+  }
+
+  /// Throws [RangeCapExceeded] when the [trial] sets would grow a seq set or
+  /// the group past a range cap.
+  void _checkRangeCaps(Map<OriginId, _OriginState> trial) {
+    final groupBefore = _origins.values.fold(0, (sum, state) => sum + state.rangeCount);
+    var groupAfter = groupBefore;
+    for (final MapEntry(key: origin, value: tried) in trial.entries) {
+      final current = _origins[origin];
+      _checkRangeCap(current?.covered.rangeCount ?? 0, tried.covered.rangeCount, config.maxRangesPerSeqSet);
+      _checkRangeCap(current?.lost.rangeCount ?? 0, tried.lost.rangeCount, config.maxRangesPerSeqSet);
+      groupAfter += tried.rangeCount - (current?.rangeCount ?? 0);
+    }
+    _checkRangeCap(groupBefore, groupAfter, config.maxRangesPerGroup);
+  }
+
+  /// A count already above [cap] may stay there or shrink, so a group whose
+  /// index loaded over a cap is not refused every batch.
+  static void _checkRangeCap(int before, int after, int cap) {
+    if (after > cap && after > before) throw RangeCapExceeded(after, cap);
+  }
+
+  /// Applies the declared [ranges] of one batch to the sets that [stateOf]
+  /// gives. A range counts only if it starts at or below the origin's current
+  /// top (it cannot leave an undeclared hole behind it) and it is cut at the
+  /// highest envelope the batch carries for that origin, so a declaration
+  /// cannot claim more than the data pushed. Returns whether a set changed,
+  /// and per origin the seqs the applied ranges declared superseded: inside
+  /// them and not pushed.
+  static ({bool changed, Map<OriginId, SeqSet> superseded}) _declare(Map<OriginId, List<int>> pushed,
+      Map<OriginId, List<SeqRange>> ranges, _OriginState Function(OriginId origin) stateOf) {
+    var changed = false;
+    final superseded = <OriginId, SeqSet>{};
+    for (final MapEntry(key: origin, value: declared) in ranges.entries) {
+      final seqs = pushed[origin];
+      if (seqs == null) continue;
+      final highest = seqs.reduce(math.max);
+      final holes = SeqSet();
+      for (final range in declared) {
+        final state = stateOf(origin);
+        if (range.from > state.covered.contiguousFromOne) continue;
+        final to = math.min(range.to, highest);
+        if (to <= range.from) continue;
+        changed = state.declare(range.from, to, seqs) || changed;
+        holes.addRange(range.from + 1, to);
+      }
+      seqs.forEach(holes.remove);
+      superseded[origin] = holes;
+    }
+    return (changed: changed, superseded: superseded);
+  }
+
+  /// Stores one author-signed manifest, keyed by its declared range. First
+  /// write wins: a range already stored is kept. A manifest is dropped when a
+  /// seq it covers already has [RelayConfig.maxManifestsCoveringSeq] covers,
+  /// or when its origin holds [RelayConfig.maxManifestsPerOrigin] and it is
+  /// not the only cover of a held envelope. Receivers refuse an envelope
+  /// without a manifest, and the author never pushes it again, so that one is
+  /// always kept.
+  ManifestOutcome storeManifest(OriginId origin, int from, int to, Uint8List bytes) {
+    if (from < 0 || to <= from || to - from > SyncLimits.maxBatchChanges) {
+      throw ArgumentError('invalid manifest range ($from, $to]');
+    }
     final state = _stateFor(origin);
-    if (state.manifests.any((m) => m.from == from && m.to == to)) return false;
+    if (state.manifests.containsKey((from, to))) return ManifestOutcome.alreadyStored;
+    final depths = _coverDepths(state.manifests.values, from, to);
+    final atOriginCap = state.manifests.length >= config.maxManifestsPerOrigin;
+    if (depths.any((depth) => depth >= config.maxManifestsCoveringSeq) ||
+        (atOriginCap && !_coversBareEnvelope(state, from, depths))) {
+      return ManifestOutcome.dropped;
+    }
     final file = File('${_originDir(origin).path}/${_seqName(from)}-${_seqName(to)}$_manifestSuffix');
     _writeAtomic(file, bytes);
-    state.manifests.add(_ManifestRef(from, to, file, bytes.length));
-    _totalBytes += bytes.length;
+    state.manifests[(from, to)] = _ManifestRef(from, to, file, bytes.length);
+    _chargedBytes += diskCost(bytes.length);
     _evictOldestIfNeeded();
-    return true;
+    return ManifestOutcome.stored;
+  }
+
+  /// Whether the log holds the manifest of [origin] for `(from, to]`.
+  bool holdsManifest(OriginId origin, int from, int to) => _origins[origin]?.manifests.containsKey((from, to)) ?? false;
+
+  /// How many of [manifests] cover each seq of `(from, to]`, in seq order.
+  /// One pass with a step at each covered run's ends, no sort.
+  static List<int> _coverDepths(Iterable<_ManifestRef> manifests, int from, int to) {
+    final steps = List<int>.filled(to - from + 1, 0);
+    for (final manifest in manifests) {
+      final lo = math.max(manifest.from, from);
+      final hi = math.min(manifest.to, to);
+      if (lo >= hi) continue;
+      // Covers seqs lo + 1 to hi, which sit at index lo - from to hi - from - 1.
+      steps[lo - from]++;
+      steps[hi - from]--;
+    }
+    final depths = List<int>.filled(to - from, 0);
+    var depth = 0;
+    for (var index = 0; index < depths.length; index++) {
+      depth += steps[index];
+      depths[index] = depth;
+    }
+    return depths;
+  }
+
+  /// Whether a seq of `(from, from + depths.length]` that no manifest covers
+  /// in [depths] has its envelope held in [state].
+  static bool _coversBareEnvelope(_OriginState state, int from, List<int> depths) {
+    for (var index = 0; index < depths.length; index++) {
+      if (depths[index] == 0 && state.entries.containsKey(from + 1 + index)) return true;
+    }
+    return false;
   }
 
   /// Stored manifests of [origin] whose range contains [seq].
   List<ManifestRef> manifestsCovering(OriginId origin, int seq) => [
-        for (final m in _origins[origin]?.manifests ?? const <_ManifestRef>[])
+        for (final m in _origins[origin]?.manifests.values ?? const <_ManifestRef>[])
           if (seq > m.from && seq <= m.to) ManifestRef(origin, m.from, m.to, m.size),
       ];
 
   Uint8List? readManifest(ManifestRef ref) {
-    final stored = _origins[ref.origin]?.manifests.where((m) => m.from == ref.from && m.to == ref.to);
-    if (stored == null || stored.isEmpty) return null;
-    return _readOrNull(stored.first.file);
+    final stored = _origins[ref.origin]?.manifests[(ref.from, ref.to)];
+    return stored == null ? null : _readOrNull(stored.file);
   }
 
   /// Seqs of [origin] whose envelope the log holds, ascending.
@@ -413,6 +592,7 @@ final class GroupLog {
     _lastCompletedSession = now;
     _dormantNoted = false;
     _members[memberId]?.lastSeen = now;
+    _membersChanged = true;
     _writeMeta();
     compact();
   }
@@ -430,7 +610,7 @@ final class GroupLog {
       }
     }
     _pruneManifests();
-    if (_totalBytes <= config.logBytesLimit ~/ 2) _capPressure = false;
+    if (_chargedBytes <= config.logBytesLimit ~/ 2) _capPressure = false;
     _writeIndexIfDirty();
   }
 
@@ -445,12 +625,24 @@ final class GroupLog {
     }
   }
 
+  /// Moves the group's creation and every member's last visit back by [age].
+  void backdateCreationForTest(Duration age) {
+    final stamp = DateTime.now().subtract(age);
+    _createdAt = stamp;
+    for (final member in _members.values) {
+      member.lastSeen = stamp;
+    }
+    _writeMeta();
+    _writeMembers();
+  }
+
   void backdateLastSessionForTest(Duration age) {
     final stamp = DateTime.now().subtract(age);
     _lastCompletedSession = stamp;
     for (final member in _members.values) {
       member.lastSeen = stamp;
     }
+    _membersChanged = true;
     _writeMeta();
   }
 
@@ -499,6 +691,7 @@ final class GroupLog {
       };
 
   void _countAck() {
+    _membersChanged = true;
     _acksSinceFlush++;
     if (_acksSinceFlush >= config.cursorFlushEvery) flushCursors();
   }
@@ -514,7 +707,7 @@ final class GroupLog {
     final entry = state.entries.remove(seq);
     if (entry == null) return null;
     state.seqs.remove(seq);
-    _totalBytes -= entry.size;
+    _chargedBytes -= diskCost(entry.size);
     return entry;
   }
 
@@ -534,9 +727,9 @@ final class GroupLog {
 
   void _pruneManifests() {
     for (final state in _origins.values) {
-      state.manifests.removeWhere((m) {
+      state.manifests.removeWhere((_, m) {
         if (_hasSeqIn(state.seqs, m.from, m.to)) return false;
-        _totalBytes -= m.size;
+        _chargedBytes -= diskCost(m.size);
         try {
           m.file.deleteSync();
         } on FileSystemException {
@@ -578,11 +771,11 @@ final class GroupLog {
   /// Evicts the oldest-inserted envelope of an origin's lowest seqs until the
   /// log fits. Per origin the evicted seqs are always the lowest, so what is
   /// lost stays a clean prefix that the lost set records.
-  void _evictOldestIfNeeded() {
-    if (_totalBytes <= config.logBytesLimit) return;
+  void _evictOldestIfNeeded({Map<OriginId, SeqSet> supersededByBatch = const {}}) {
+    if (_chargedBytes <= config.logBytesLimit) return;
     _pruneManifests();
     final doomed = <File>[];
-    while (_totalBytes > config.logBytesLimit) {
+    while (_chargedBytes > config.logBytesLimit) {
       final victim = _oldestOrigin();
       if (victim == null) break;
       final state = _origins[victim]!;
@@ -593,7 +786,15 @@ final class GroupLog {
         }
       }
       doomed.add(_forget(state, seq)!.file);
-      state.lost.add(seq);
+      // The batch being stored declared this seq superseded: nothing is missing.
+      if (supersededByBatch[victim]?.contains(seq) ?? false) continue;
+      // Declared seqs between the highest lost one and the victim carry no
+      // data, so they join its lost range and lost stays one range per run of
+      // declared seqs. Seqs never declared stay out: their refill would be
+      // refused under cap pressure.
+      state.lost
+        ..addOverlap(state.covered, state.lost.highestBelow(seq) + 1, seq)
+        ..add(seq);
     }
     if (doomed.isEmpty) return;
     _capPressure = true;
@@ -622,7 +823,7 @@ final class GroupLog {
     if (_logRoot.existsSync()) _logRoot.deleteSync(recursive: true);
     _logRoot.createSync(recursive: true);
     _origins.clear();
-    _totalBytes = 0;
+    _chargedBytes = 0;
     for (final member in _members.values) {
       member.cursors.clear();
       member.delivered.clear();
@@ -651,15 +852,23 @@ final class GroupLog {
 
   void _loadMeta() {
     final file = File('${directory.path}/$_metaFileName');
-    if (!file.existsSync()) return;
-    try {
-      final meta = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      final last = meta['last_completed_session'] as String?;
-      if (last != null) _lastCompletedSession = DateTime.parse(last);
-      _dormantNoted = (meta['dormant_noted'] as bool?) ?? false;
-    } on Object {
-      throw StateError('meta.json in ${directory.path} is unreadable');
+    DateTime? created;
+    if (file.existsSync()) {
+      try {
+        final meta = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+        final last = meta['last_completed_session'] as String?;
+        if (last != null) _lastCompletedSession = DateTime.parse(last);
+        _dormantNoted = (meta['dormant_noted'] as bool?) ?? false;
+        final createdText = meta['created_at'] as String?;
+        if (createdText != null) created = DateTime.parse(createdText);
+      } on Object {
+        throw StateError('meta.json in ${directory.path} is unreadable');
+      }
     }
+    _createdAt = created ?? DateTime.now();
+    // A new group, or one from before creation was recorded, keeps this time
+    // across restarts, so its reclaim clock is not reset by each one (D15).
+    if (created == null) _writeMeta();
   }
 
   void _writeMeta() {
@@ -668,6 +877,7 @@ final class GroupLog {
       utf8.encode(jsonEncode({
         'last_completed_session': _lastCompletedSession?.toIso8601String(),
         'dormant_noted': _dormantNoted,
+        'created_at': _createdAt.toIso8601String(),
       })),
     );
   }
@@ -686,10 +896,14 @@ final class GroupLog {
   }
 
   void _writeMembers() {
+    // Set first, so a write that throws is retried by the next flush.
+    _membersChanged = true;
     _writeAtomic(
       File('${directory.path}/$_membersFileName'),
       utf8.encode(jsonEncode({for (final e in _members.entries) e.key: e.value.toJson()})),
     );
+    _membersChanged = false;
+    _acksSinceFlush = 0;
   }
 
   void _loadIndex() {
@@ -701,13 +915,21 @@ final class GroupLog {
         final bytes = _tryHex(entry.key);
         if (bytes == null) continue;
         final value = entry.value as Map<String, Object?>;
-        _origins[OriginId(bytes)] = _OriginState()
-          ..covered.addAll(SeqSet.fromJson(value['covered']))
-          ..lost.addAll(SeqSet.fromJson(value['lost']));
+        _origins[OriginId(bytes)] =
+            _OriginState(covered: SeqSet.fromJson(value['covered']), lost: SeqSet.fromJson(value['lost']));
       }
     } on Object {
       throw StateError('index.json in ${directory.path} is unreadable');
     }
+  }
+
+  /// Whether a seq set or the whole group is over its range cap, for example
+  /// after an index written under higher caps. Such a group still loads and
+  /// serves, so it is never bricked by its own index.
+  bool get isOverRangeCap {
+    final perSetCap = config.maxRangesPerSeqSet;
+    final setOverCap = _origins.values.any((s) => s.covered.rangeCount > perSetCap || s.lost.rangeCount > perSetCap);
+    return setOverCap || _origins.values.fold(0, (sum, s) => sum + s.rangeCount) > config.maxRangesPerGroup;
   }
 
   /// The registrations the group's members pushed, in arrival order.
@@ -797,7 +1019,7 @@ final class GroupLog {
       }
     }
     _repairAfterCrash();
-    _capPressure = _totalBytes > config.logBytesLimit ~/ 2;
+    _capPressure = _chargedBytes > config.logBytesLimit ~/ 2;
     _writeIndexIfDirty();
   }
 
@@ -823,15 +1045,15 @@ final class GroupLog {
       final size = file.lengthSync();
       state.entries[seq] = _Entry(file, size, ++_insertionCounter);
       state.seqs.add(seq);
-      _totalBytes += size;
+      _chargedBytes += diskCost(size);
     } else if (name.endsWith(_manifestSuffix)) {
       final parts = name.substring(0, name.length - _manifestSuffix.length).split('-');
       final from = parts.length == 2 ? int.tryParse(parts[0]) : null;
       final to = parts.length == 2 ? int.tryParse(parts[1]) : null;
       if (from == null || to == null) return;
       final size = file.lengthSync();
-      state.manifests.add(_ManifestRef(from, to, file, size));
-      _totalBytes += size;
+      state.manifests[(from, to)] = _ManifestRef(from, to, file, size);
+      _chargedBytes += diskCost(size);
     }
   }
 
@@ -878,6 +1100,28 @@ final class GroupLog {
   static String _hex(OriginId origin) => origin.bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
+/// One envelope of a pushed batch and its encoded frame.
+typedef PushedFrame = ({OriginId origin, int seq, Uint8List frame});
+
+/// A pushed batch that [GroupLog.planBatch] tried and [GroupLog.storeBatch]
+/// writes.
+final class BatchPlan {
+  BatchPlan._(this.frames, this._seqsByOrigin, this._ranges, {required bool refillsStored, required this.storedCount})
+      : _refillsStored = refillsStored;
+
+  final List<PushedFrame> frames;
+  final Map<OriginId, List<int>> _seqsByOrigin;
+  final Map<OriginId, List<SeqRange>> _ranges;
+  final bool _refillsStored;
+
+  /// Envelopes the batch adds to the log: neither held nor settled, and
+  /// re-pushes of lost seqs only when they fit.
+  final int storedCount;
+}
+
+/// What [GroupLog.storeManifest] did with a manifest.
+enum ManifestOutcome { stored, alreadyStored, dropped }
+
 /// A manifest the log holds, named by its declared range.
 final class ManifestRef {
   const ManifestRef(this.origin, this.from, this.to, this.size);
@@ -920,11 +1164,48 @@ final class _Member {
 }
 
 final class _OriginState {
+  _OriginState({SeqSet? covered, SeqSet? lost})
+      : covered = covered ?? SeqSet(),
+        lost = lost ?? SeqSet();
+
   final List<int> seqs = [];
   final Map<int, _Entry> entries = {};
-  final List<_ManifestRef> manifests = [];
-  final SeqSet covered = SeqSet();
-  final SeqSet lost = SeqSet();
+
+  /// Stored manifests, keyed by their declared range `(from, to)`.
+  final Map<(int, int), _ManifestRef> manifests = {};
+  final SeqSet covered;
+  final SeqSet lost;
+
+  /// Ranges of both sets, the unit the group range cap counts.
+  int get rangeCount => covered.rangeCount + lost.rangeCount;
+
+  /// A copy of the two sets only, to try a batch on before storing it.
+  _OriginState copyRanges() => _OriginState(covered: covered.copy(), lost: lost.copy());
+
+  /// Whether a push of [seq] is a duplicate: it is held, or it was delivered
+  /// and compacted.
+  bool isSettled(int seq) => covered.contains(seq) && !lost.contains(seq);
+
+  void markStored(int seq) {
+    covered.add(seq);
+    lost.remove(seq);
+  }
+
+  /// Records that the author declared `(from, to]` in a batch that carried
+  /// envelopes for [present]. The other seqs in the range are superseded
+  /// cells, not missing data, so they stop counting as lost; seqs in
+  /// [present] that the cap evicted again keep counting as lost. Returns
+  /// whether either set changed.
+  bool declare(int from, int to, Iterable<int> present) {
+    if (from < 0 || to <= from || to > GroupLog.maxSeq) throw ArgumentError('invalid range ($from, $to]');
+    var changed = covered.addRange(from + 1, to);
+    var holeStart = from + 1;
+    for (final seq in (present.where((s) => s > from && s <= to).toList()..sort())) {
+      changed = lost.removeRange(holeStart, seq - 1) || changed;
+      holeStart = seq + 1;
+    }
+    return lost.removeRange(holeStart, to) || changed;
+  }
 }
 
 final class _Entry {
@@ -962,4 +1243,16 @@ final class OriginCapExceeded implements Exception {
 
   @override
   String toString() => 'OriginCapExceeded($currentCount)';
+}
+
+/// A batch would grow a seq set, or the group's sets together, past its range
+/// cap.
+final class RangeCapExceeded implements Exception {
+  const RangeCapExceeded(this.rangeCount, this.cap);
+
+  final int rangeCount;
+  final int cap;
+
+  @override
+  String toString() => 'RangeCapExceeded($rangeCount > $cap)';
 }

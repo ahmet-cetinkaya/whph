@@ -258,6 +258,7 @@ final class RelayServer {
   late final _handshakeBudget = _TokenBucket(ratePerSecond: config.handshakesPerSecond, burst: config.handshakeBurst);
   final _stores = <String, GroupLog>{};
   late final _refusals = RefusalLog(_log);
+  RandomAccessFile? _stateLock;
 
   bool get isRunning => _listener != null;
   int? get boundPort => _listener?.port;
@@ -276,6 +277,8 @@ final class RelayServer {
   Future<void> start() async {
     if (_listener != null) return;
     _staticKey ??= await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
+    // Opening a group deletes its .tmp files, so the lock comes first.
+    _stateLock ??= _lockStateDirectory();
     _openExistingGroups();
     final listener = await ServerSocket.bind(bindAddress ?? InternetAddress.anyIPv6, port);
     _listener = listener;
@@ -290,9 +293,12 @@ final class RelayServer {
     _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
-  /// Stops accepting, aborts every connection and writes the refusal
-  /// summaries of the current window. A handshake that fails while its
-  /// connection is being aborted can still log one refusal afterwards.
+  /// Stops accepting, aborts every connection, writes the refusal
+  /// summaries of the current window and releases the state directory. A
+  /// handshake that fails while its connection is being aborted can still log
+  /// one refusal afterwards. The aborted sessions write their member files
+  /// after this returns, so a caller that hands the directory to another
+  /// process exits first, as the relay command does.
   Future<void> stop() async {
     final listener = _listener;
     _listener = null;
@@ -302,13 +308,21 @@ final class RelayServer {
       connection.abort();
     }
     _refusals.flush();
+    _stateLock?.closeSync();
+    _stateLock = null;
   }
 
   /// Runs the dormancy and idle sweep over every group (FR-107,
-  /// FR-110), including groups not seen since the last restart.
+  /// FR-110), including groups not seen since the last restart. A group whose
+  /// files cannot be written is logged and skipped, so it stops neither the
+  /// other groups nor the relay.
   void sweepNow() {
     for (final store in _stores.values) {
-      store.sweep();
+      try {
+        store.sweep();
+      } on Object catch (e) {
+        _log('sweep-error type=${e.runtimeType}');
+      }
     }
   }
 
@@ -605,19 +619,51 @@ final class RelayServer {
   }
 
   static const _tokenLength = 32;
+  static const _stateLockFileName = '.lock';
+
+  /// The error codes of a lock that another process holds: EAGAIN and EACCES
+  /// on Linux and macOS, ERROR_LOCK_VIOLATION on Windows. Any other lock error
+  /// is not a busy directory, and a restart would not fix it.
+  static final _lockHeldErrorCodes = Platform.isWindows
+      ? const {33}
+      : Platform.isMacOS
+          ? const {35, 13}
+          : const {11, 13};
 
   GroupLog _storeFor(String tokenHex) {
     final key = _groupDirName(tokenHex);
-    return _stores[key] ??= GroupLog(Directory('${stateDirectory.path}/$key'), config);
+    return _stores[key] ??= _openGroup(Directory('${stateDirectory.path}/$key'));
   }
 
   static String _groupDirName(String tokenHex) => sha256.convert(utf8.encode(tokenHex)).toString().substring(0, 32);
+
+  GroupLog _openGroup(Directory directory) {
+    final group = GroupLog(directory, config);
+    if (group.isOverRangeCap) _log('index-over-cap');
+    return group;
+  }
+
+  /// Takes the exclusive lock on the state directory, so that a second relay
+  /// process stops at start instead of writing the same group files. On POSIX
+  /// the lock is per process: a second relay in the same process also gets
+  /// it, and closing it there releases the lock for both.
+  RandomAccessFile _lockStateDirectory() {
+    final lockFile = File('${stateDirectory.path}/$_stateLockFileName').openSync(mode: FileMode.append);
+    try {
+      lockFile.lockSync();
+    } on FileSystemException catch (e) {
+      lockFile.closeSync();
+      if (!_lockHeldErrorCodes.contains(e.osError?.errorCode)) rethrow;
+      throw StateDirectoryLocked(stateDirectory.path, e.osError);
+    }
+    return lockFile;
+  }
 
   void _openExistingGroups() {
     for (final entry in stateDirectory.listSync().whereType<Directory>()) {
       final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
       try {
-        _stores[name] ??= GroupLog(entry, config);
+        _stores[name] ??= _openGroup(entry);
       } on Object catch (e) {
         _log('group-unreadable type=${e.runtimeType}');
       }
@@ -629,6 +675,18 @@ final class RelayServer {
   /// Refusals can come from unauthenticated peers at any rate, so their lines
   /// go through the rate-limited log.
   void _logRefused(String reason, [String? detail]) => _refusals.add('refused reason=$reason', detail);
+}
+
+/// Another relay process holds the lock on the state directory.
+final class StateDirectoryLocked implements Exception {
+  StateDirectoryLocked(this.path, this.osError);
+
+  final String path;
+  final OSError? osError;
+
+  @override
+  String toString() =>
+      'state directory $path is locked by another relay process (${osError?.message ?? 'lock failed'})';
 }
 
 /// The store-and-forward session one client connection runs (FR-104).
@@ -663,6 +721,7 @@ final class RelaySession {
   int _nextBatchId = 0;
   int _ingestedBytes = 0;
   int _ingestedEnvelopes = 0;
+  int _ingestedManifests = 0;
   int _generation = 0;
 
   Iterator<(OriginId, int)>? _pending;
@@ -818,17 +877,21 @@ final class RelaySession {
         continue;
       }
       final needed = envelope.node == memberId ? const <OriginManifest>[] : _manifestsFor(origin, seq, manifests.keys);
-      final size = frame!.length + needed.fold<int>(0, (sum, m) => sum + _manifestSize(m));
-      if (items.isNotEmpty && bytes + size > _batchByteBudget) {
+      final overByteBudget = bytes + frame!.length + _manifestBytes(needed) > _batchByteBudget;
+      final overManifestLimit = manifests.length + needed.length > SyncLimits.maxBatchChanges;
+      if (items.isNotEmpty && (overByteBudget || overManifestLimit)) {
         _carried = next;
         break;
       }
-      bytes += size;
+      // Only the first item of a batch gets here over the budget: it takes the
+      // covers that fit, so the batch still fits one frame (D14).
+      final served = overByteBudget ? _manifestsThatFit(needed, _batchByteBudget - frame.length) : needed;
+      bytes += frame.length + _manifestBytes(served);
       items.add(next);
       _extendRange(ranges, origin, seq);
       if (envelope.node == memberId) continue;
       envelopes.add(envelope);
-      for (final m in needed) {
+      for (final m in served) {
         manifests[(origin, m.fromSeq, m.toSeq)] = m;
       }
     }
@@ -881,9 +944,14 @@ final class RelaySession {
     }
   }
 
+  /// Returns the stored manifests that cover [seq] and are not in [already].
+  /// A log stored under a higher [RelayConfig.maxManifestsCoveringSeq] can hold
+  /// more covers; serving at most the cap keeps every seq inside one batch's
+  /// manifest limit, so a batch always makes progress.
   List<OriginManifest> _manifestsFor(OriginId origin, int seq, Iterable<(OriginId, int, int)> already) {
     final found = <OriginManifest>[];
     for (final ref in store.manifestsCovering(origin, seq)) {
+      if (found.length == config.maxManifestsCoveringSeq) break;
       if (already.contains((origin, ref.from, ref.to))) continue;
       final bytes = store.readManifest(ref);
       if (bytes == null) continue;
@@ -901,55 +969,77 @@ final class RelaySession {
 
   /// Stores each pushed envelope once for the whole group (FR-104), then the
   /// ranges the author declared and the manifests that fall inside them.
+  ///
+  /// Every check runs before the first write, so a refused batch changes no
+  /// file: a batch cut off halfway would leave stored seqs without the ranges
+  /// that join them.
   void _storeBatch(ChangeBatchMessage batch) {
+    final frames = [
+      for (final envelope in batch.envelopes)
+        (origin: envelope.origin, seq: envelope.originSeq, frame: envelope.encode()),
+    ];
     try {
-      for (final envelope in batch.envelopes) {
-        final frame = envelope.encode();
-        _ingestedBytes += frame.length;
-        if (_ingestedBytes > config.maxIngestBytesPerSession) {
-          throw const MalformedMessageException('per-session byte cap exceeded');
-        }
-        // Only stored envelopes count toward the envelope cap: a refused
-        // duplicate or refused re-push costs the relay no disk.
-        if (store.store(envelope.origin, envelope.originSeq, frame)) _ingestedEnvelopes++;
-        if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
-          throw const MalformedMessageException('per-session envelope cap exceeded');
-        }
-      }
-      _declareRanges(batch);
-      for (final manifest in batch.manifests) {
-        if (!_declared(batch, manifest)) continue;
-        final writer = ByteWriter();
-        manifest.writeTo(writer);
-        store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
-      }
+      final manifests = _newManifests(batch);
+      final plan = store.planBatch(frames, batch.ranges);
+      _countIngest(plan, batch.manifests, manifests);
+      store.storeBatch(plan);
       store.persistIndex();
+      _storeManifests(manifests);
     } on ArgumentError {
       throw const MalformedMessageException('sequence outside the accepted range');
     } on OriginCapExceeded {
       throw const MalformedMessageException('origin cap exceeded');
+    } on RangeCapExceeded {
+      throw const MalformedMessageException('range cap exceeded');
     }
   }
 
-  /// Records the author's declared ranges. A range counts only if it starts
-  /// at or below the origin's current top (it cannot leave an undeclared hole
-  /// behind it) and it is cut at the highest envelope the batch carries for
-  /// that origin, so a declaration cannot claim more than the data pushed.
-  void _declareRanges(ChangeBatchMessage batch) {
-    final pushed = <OriginId, List<int>>{};
-    for (final envelope in batch.envelopes) {
-      pushed.putIfAbsent(envelope.origin, () => []).add(envelope.originSeq);
+  /// Counts a batch toward the session's ingest caps before anything of it
+  /// is written. Every pushed envelope and manifest byte counts. Only stored
+  /// envelopes count toward the envelope cap, because a refused duplicate or
+  /// refused re-push costs the relay no disk. Every new manifest counts
+  /// toward the manifest cap, stored or dropped.
+  void _countIngest(BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
+    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length) + _manifestBytes(received);
+    if (_ingestedBytes > config.maxIngestBytesPerSession) {
+      throw const MalformedMessageException('per-session byte cap exceeded');
     }
-    for (final entry in batch.ranges.entries) {
-      final seqs = pushed[entry.key];
-      if (seqs == null) continue;
-      final highest = seqs.reduce((a, b) => a > b ? a : b);
-      for (final range in entry.value) {
-        if (range.from > store.topOf(entry.key)) continue;
-        final to = range.to < highest ? range.to : highest;
-        if (to > range.from) store.declareCoverage(entry.key, range.from, to, present: seqs);
-      }
+    _ingestedEnvelopes += plan.storedCount;
+    if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
+      throw const MalformedMessageException('per-session envelope cap exceeded');
     }
+    _ingestedManifests += newManifests.length;
+    if (_ingestedManifests > config.maxIngestManifestsPerSession) {
+      throw const MalformedMessageException('per-session manifest cap exceeded');
+    }
+  }
+
+  /// The manifests of [batch] that cover one of its envelopes and that the
+  /// log does not hold, the first of each range only. Each costs a coverage
+  /// check, so only these are counted and stored. One held here and pruned
+  /// by the batch's own eviction covers no held envelope, so skipping it
+  /// loses nothing.
+  List<OriginManifest> _newManifests(ChangeBatchMessage batch) {
+    final byRange = <(OriginId, int, int), OriginManifest>{};
+    for (final manifest in batch.manifests) {
+      if (!_declared(batch, manifest)) continue;
+      if (store.holdsManifest(manifest.origin, manifest.fromSeq, manifest.toSeq)) continue;
+      byRange.putIfAbsent((manifest.origin, manifest.fromSeq, manifest.toSeq), () => manifest);
+    }
+    return byRange.values.toList();
+  }
+
+  /// Stores the new manifests of a batch (see [_newManifests]). The ones the
+  /// log drops are counted in one `manifests-dropped` line.
+  void _storeManifests(List<OriginManifest> manifests) {
+    var dropped = 0;
+    for (final manifest in manifests) {
+      final writer = ByteWriter();
+      manifest.writeTo(writer);
+      final outcome = store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
+      if (outcome == ManifestOutcome.dropped) dropped++;
+    }
+    if (dropped > 0) log?.call('manifests-dropped count=$dropped');
   }
 
   /// A manifest is kept when it covers an envelope pushed in the same batch.
@@ -957,6 +1047,26 @@ final class RelaySession {
   /// batches by size and count, but signs one manifest over a longer run.
   static bool _declared(ChangeBatchMessage batch, OriginManifest manifest) =>
       batch.envelopes.any((e) => e.origin == manifest.origin && manifest.coversSeq(e.originSeq));
+
+  /// Total wire size of [manifests].
+  static int _manifestBytes(List<OriginManifest> manifests) =>
+      manifests.fold(0, (sum, manifest) => sum + _manifestSize(manifest));
+
+  /// The leading [manifests] that fit in [room] bytes. An honest envelope
+  /// always leaves room for one cover; an envelope frame larger than the
+  /// budget less one manifest goes out without a cover, and the receiver
+  /// refuses that envelope alone.
+  static List<OriginManifest> _manifestsThatFit(List<OriginManifest> manifests, int room) {
+    final fitting = <OriginManifest>[];
+    var used = 0;
+    for (final manifest in manifests) {
+      final size = _manifestSize(manifest);
+      if (used + size > room) break;
+      fitting.add(manifest);
+      used += size;
+    }
+    return fitting;
+  }
 
   /// Wire size of [manifest]: origin, bounds, hash count, hashes, signature.
   static int _manifestSize(OriginManifest manifest) =>

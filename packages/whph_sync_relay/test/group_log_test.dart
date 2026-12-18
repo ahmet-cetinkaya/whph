@@ -1,4 +1,5 @@
 // ignore_for_file: implementation_imports
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -14,7 +15,7 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('whph-relay-grouplog-');
-    config = const RelayConfig(logBytesLimit: 1000, memberCountLimit: 3, cursorFlushEvery: 1);
+    config = const RelayConfig(logBytesLimit: 100 * GroupLog.diskBlockBytes, memberCountLimit: 3, cursorFlushEvery: 1);
   });
 
   tearDown(() async {
@@ -25,6 +26,9 @@ void main() {
   GroupLog openLog([RelayConfig? override, String name = 'group']) => GroupLog(groupDir(name), override ?? config);
   OriginId origin(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
   Uint8List frame(int size) => Uint8List.fromList(List.filled(size, 7));
+  OriginId originOfIndex(int index) => OriginId(Uint8List.fromList([...List.filled(14, 0), index >> 8, index & 0xff]));
+  List<PushedFrame> pushedFrames(OriginId o, List<int> seqs) =>
+      [for (final seq in seqs) (origin: o, seq: seq, frame: frame(10))];
 
   /// Stores seqs 1..[count] of [o], declared as one contiguous range.
   void pushRun(GroupLog log, OriginId o, int count, {int size = 10}) {
@@ -107,7 +111,7 @@ void main() {
     test('origins beyond the cap are refused', () {
       final log = openLog(const RelayConfig(logBytesLimit: 1 << 30));
       for (var i = 0; i < GroupLog.maxOrigins; i++) {
-        log.store(OriginId(Uint8List.fromList([...List.filled(14, 0), i >> 8, i & 0xff])), 1, frame(1));
+        log.store(originOfIndex(i), 1, frame(1));
       }
       expect(() => log.store(origin(250), 1, frame(1)), throwsA(isA<OriginCapExceeded>()));
     });
@@ -156,9 +160,9 @@ void main() {
     });
 
     test('an ack that leaves a gap does not move the cursor over it', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes, cursorFlushEvery: 1));
       log.checkOrPin('b', 'bb');
-      pushRun(log, origin(1), 6, size: 100); // 250 bytes holds two: 1-4 are evicted
+      pushRun(log, origin(1), 6, size: 100); // the limit holds two: 1-4 are evicted
       expect(log.hasLost(origin(1), 1, 4), isTrue);
 
       log.acknowledge('b', origin(1), [5, 6]);
@@ -198,7 +202,7 @@ void main() {
   });
 
   group('lagging members (no silent loss)', () {
-    RelayConfig tight() => const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1);
+    RelayConfig tight() => const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes, cursorFlushEvery: 1);
 
     test('under cap pressure the relay asks for no re-push of lost data', () {
       final log = openLog(tight());
@@ -454,9 +458,9 @@ void main() {
       final log = openLog();
       pushRun(log, origin(1), 3);
       final wide = bytes(manifest(origin(1), 0, 3));
-      expect(log.storeManifest(origin(1), 0, 3, wide), isTrue);
-      expect(log.storeManifest(origin(1), 0, 3, wide), isFalse);
-      expect(log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2))), isTrue,
+      expect(log.storeManifest(origin(1), 0, 3, wide), ManifestOutcome.stored);
+      expect(log.storeManifest(origin(1), 0, 3, wide), ManifestOutcome.alreadyStored);
+      expect(log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2))), ManifestOutcome.stored,
           reason: 'a narrower range with the same start is a different key');
       expect(log.manifestsCovering(origin(1), 3).map((m) => (m.from, m.to)), [(0, 3)]);
       expect(log.manifestsCovering(origin(1), 2).length, 2);
@@ -473,11 +477,73 @@ void main() {
     });
 
     test('count toward the byte cap', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 300));
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * GroupLog.diskBlockBytes));
       pushRun(log, origin(1), 2, size: 50);
       log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2)));
       log.storeManifest(origin(1), 0, 1, bytes(manifest(origin(1), 0, 1)));
       expect(log.readEnvelope(origin(1), 1), isNull, reason: 'manifest bytes forced eviction');
+    });
+
+    test('an origin holds at most its manifest cap and the next one is dropped', () {
+      final log = openLog(const RelayConfig(maxManifestsPerOrigin: 3));
+      final author = origin(1);
+      ManifestOutcome storeSingle(int seq) =>
+          log.storeManifest(author, seq - 1, seq, bytes(manifest(author, seq - 1, seq)));
+
+      expect([for (var seq = 1; seq <= 4; seq++) storeSingle(seq)],
+          [ManifestOutcome.stored, ManifestOutcome.stored, ManifestOutcome.stored, ManifestOutcome.dropped]);
+      expect(log.manifestsCovering(author, 4), isEmpty);
+      expect(log.storeManifest(origin(2), 0, 1, bytes(manifest(origin(2), 0, 1))), ManifestOutcome.stored,
+          reason: 'the cap is per origin');
+    });
+
+    test('an origin at its manifest cap still stores the only cover of a held envelope', () {
+      final log = openLog(const RelayConfig(maxManifestsPerOrigin: 2));
+      final author = origin(1);
+      pushRun(log, author, 3);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      expect([storeRange(0, 1), storeRange(1, 2)], everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 2), ManifestOutcome.dropped, reason: 'seqs 1 and 2 already have a cover');
+      expect(storeRange(2, 3), ManifestOutcome.stored, reason: 'without it receivers refuse seq 3');
+      expect(log.manifestsCovering(author, 3), hasLength(1));
+    });
+
+    test('a manifest range that no message can carry is refused', () {
+      final log = openLog();
+      expect(() => log.storeManifest(origin(1), 0, 1001, bytes(manifest(origin(1), 0, 1))), throwsArgumentError);
+      expect(() => log.storeManifest(origin(1), 3, 3, bytes(manifest(origin(1), 0, 1))), throwsArgumentError);
+    });
+
+    test('a fifth manifest covering one seq is dropped, and ranges that only touch do not count', () {
+      final log = openLog();
+      final author = origin(1);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      // Each of these covers seq 3.
+      expect([storeRange(0, 3), storeRange(1, 3), storeRange(2, 3), storeRange(2, 4)],
+          everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 5), ManifestOutcome.dropped);
+      expect(storeRange(3, 5), ManifestOutcome.stored, reason: '(3, 5] starts after seq 3, so seq 4 has two');
+      expect(log.manifestsCovering(author, 3), hasLength(4));
+    });
+
+    test('two manifests that meet at one seq each cover only their own side of it', () {
+      final log = openLog(const RelayConfig(maxManifestsCoveringSeq: 2));
+      final author = origin(1);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+
+      expect([storeRange(0, 2), storeRange(2, 4)], everyElement(ManifestOutcome.stored));
+      expect(storeRange(0, 4), ManifestOutcome.stored, reason: 'no seq of (0, 4] is covered twice yet');
+    });
+
+    test('the manifest caps default to 4 096 per session and per origin, and 4 per seq', () {
+      const defaults = RelayConfig();
+      expect((defaults.maxIngestManifestsPerSession, defaults.maxManifestsPerOrigin, defaults.maxManifestsCoveringSeq),
+          (4096, 4096, 4));
     });
   });
 
@@ -493,6 +559,76 @@ void main() {
       log.sweep();
       expect(log.isDormantNoted, isTrue);
       expect(openLog().isDormantNoted, isTrue, reason: 'persisted in meta.json');
+    });
+
+    test('a sweep with no change writes no members file', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.acknowledge('a', origin(1), [1, 2]);
+      log.sweep();
+      final members = File('${groupDir().path}/members.json')..deleteSync();
+
+      log.sweep();
+
+      expect(members.existsSync(), isFalse);
+    });
+
+    test('a member write that failed is retried by the next flush', () {
+      final log = openLog();
+      final blocker = Directory('${groupDir().path}/members.json.tmp')..createSync();
+      expect(() => log.checkOrPin('a', 'aa'), throwsA(isA<FileSystemException>()));
+      blocker.deleteSync();
+
+      log.flushCursors();
+
+      expect(openLog().memberIds(), ['a']);
+    });
+
+    test('a completed session writes the member file', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      final members = File('${groupDir().path}/members.json')..deleteSync();
+
+      log.recordCompletedSession('a');
+
+      expect(members.existsSync(), isTrue);
+    });
+
+    test('an ack the flush interval has not written yet is written by the next sweep', () {
+      final log = openLog(const RelayConfig(cursorFlushEvery: 100));
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.acknowledge('a', origin(1), [1, 2]);
+
+      log.sweep();
+
+      expect(openLog().cursorOf('a', origin(1)), 2);
+    });
+
+    test('a group that never completed a session is reclaimed once its creation is past the reclaim age', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.backdateCreationForTest(const Duration(days: 95));
+
+      final reopened = openLog()..sweep();
+
+      expect(reopened.memberIds(), isEmpty, reason: 'the stale pin was collected');
+      expect(reopened.readEnvelope(origin(1), 1), isNull);
+      expect(reopened.relayVector(), isEmpty);
+    });
+
+    test('a group loaded without a creation time gains one and is not reclaimed at once', () {
+      final log = openLog();
+      pushRun(log, origin(1), 2);
+      final meta = File('${groupDir().path}/meta.json')
+        ..writeAsStringSync(jsonEncode({'last_completed_session': null, 'dormant_noted': false}));
+
+      final reopened = openLog()..sweep();
+
+      expect(jsonDecode(meta.readAsStringSync()), contains('created_at'));
+      expect(reopened.readEnvelope(origin(1), 1), isNotNull);
     });
 
     test('a group is reclaimed after 90 days idle and answers empty', () {
@@ -563,6 +699,278 @@ void main() {
         ..addRange(2, 4)
         ..addRange(9, 9);
       expect(SeqSet.fromJson(set.toJson()).toJson(), set.toJson());
+    });
+
+    test('reads null as empty and refuses ranges that toJson never writes', () {
+      expect(SeqSet.fromJson(null).isEmpty, isTrue);
+      final malformed = {
+        'not a list': {'a': 1},
+        'not a pair': [
+          [1, 2, 3]
+        ],
+        'reversed': [
+          [4, 2]
+        ],
+        'seq 0': [
+          [0, 2]
+        ],
+        'after the largest int': [
+          [1, 9223372036854775807],
+          [5, 6]
+        ],
+      };
+      for (final MapEntry(key: name, value: json) in malformed.entries) {
+        expect(() => SeqSet.fromJson(json), throwsFormatException, reason: name);
+      }
+    });
+
+    test('reports whether a change changed the set', () {
+      final set = SeqSet()..addRange(1, 5);
+      expect(set.addRange(2, 3), isFalse);
+      expect(set.removeRange(7, 9), isFalse);
+      expect(set.addRange(6, 6), isTrue);
+      expect(set.removeRange(1, 1), isTrue);
+    });
+
+    test('finds the highest seq below a bound and adds the part of another set inside a range', () {
+      final set = SeqSet()
+        ..addRange(2, 4)
+        ..addRange(8, 9);
+      expect([2, 4, 7, 20].map(set.highestBelow), [0, 3, 4, 9]);
+      expect((SeqSet()..addOverlap(set, 3, 8)).toJson(), [
+        [3, 4],
+        [8, 8]
+      ]);
+    });
+  });
+
+  group('range caps', () {
+    String originKey(int byte) => byte.toRadixString(16).padLeft(2, '0') * 16;
+
+    Map<String, Object?> indexOnDisk(Directory dir) =>
+        jsonDecode(File('${dir.path}/index.json').readAsStringSync()) as Map<String, Object?>;
+
+    void writeIndex(Directory dir, List<List<int>> covered) {
+      dir.createSync(recursive: true);
+      File('${dir.path}/index.json').writeAsStringSync(jsonEncode({
+        originKey(1): {'covered': covered, 'lost': []}
+      }));
+    }
+
+    test('evictions under declared holes keep lost at one range, and the index reloads', () {
+      const evictions = 2000;
+      const size = 10;
+      const limited = RelayConfig(logBytesLimit: evictions * GroupLog.diskBlockBytes);
+      final log = openLog(limited);
+      final author = origin(1);
+      // The author holds the even seqs; the odd ones are superseded cells it declared.
+      final evens = [for (var seq = 2; seq <= 2 * evictions; seq += 2) seq];
+      for (final seq in evens) {
+        log.store(author, seq, frame(size));
+      }
+      log.declareCoverage(author, 0, 2 * evictions, present: evens);
+
+      // One envelope of another origin as large as the log evicts all of the author's.
+      log.store(origin(2), 1, frame(evictions * GroupLog.diskBlockBytes));
+
+      expect(log.heldSeqs(author), isEmpty);
+      final lost = (indexOnDisk(groupDir())[originKey(1)] as Map<String, Object?>)['lost'] as List<Object?>;
+      expect(lost.length, lessThanOrEqualTo(2));
+      expect(openLog(limited).hasLost(author, 2, 2 * evictions), isTrue);
+    }, timeout: const Timeout(Duration(minutes: 2))); // 2 000 synced writes
+
+    test('a batch of re-pushes the full log refuses is tried as refused, so it cannot split lost past the cap', () {
+      const seqs = 20;
+      final log = openLog(const RelayConfig(logBytesLimit: seqs * GroupLog.diskBlockBytes, maxRangesPerSeqSet: 4));
+      final author = origin(1);
+      log.storeBatch(log.planBatch(pushedFrames(author, [for (var seq = 1; seq <= seqs; seq++) seq]), {
+        author: [SeqRange(0, seqs)]
+      }));
+      log.store(origin(2), 1, frame(seqs * GroupLog.diskBlockBytes));
+      expect(log.hasLost(author, 1, seqs), isTrue, reason: 'the full log evicted every envelope of the author');
+
+      // Kept lost, seqs 2, 4, ..., 12 would each stand alone once the declared
+      // holes between them are no longer lost: six ranges.
+      expect(
+          () => log.planBatch(pushedFrames(author, [2, 4, 6, 8, 10, 12]), {
+                author: [SeqRange(0, 12)]
+              }),
+          throwsA(isA<RangeCapExceeded>()));
+
+      final contiguous = log.planBatch(pushedFrames(author, [1, 2, 3, 4, 5, 6]), {
+        author: [SeqRange(0, 6)]
+      });
+      expect(contiguous.storedCount, 0, reason: 'the full log has no room for a re-push');
+      log.storeBatch(contiguous);
+      expect(log.hasLost(author, 1, seqs), isTrue);
+    });
+
+    test('a batch that evicts its own envelopes leaves their declared run as one lost range', () {
+      const size = 10;
+      final log = openLog(const RelayConfig(logBytesLimit: 20 * GroupLog.diskBlockBytes, maxRangesPerSeqSet: 4));
+      final author = origin(1);
+      // High seqs fill the log; nothing declares the seqs below them.
+      for (var seq = 1000; seq < 1020; seq++) {
+        log.store(author, seq, frame(size));
+      }
+
+      final evens = [2, 4, 6, 8, 10, 12];
+      log.storeBatch(log.planBatch(pushedFrames(author, evens), {
+        author: [SeqRange(0, 12)]
+      }));
+
+      expect(log.heldSeqs(author), isNot(contains(anyOf(evens))), reason: 'the lowest seqs are evicted first');
+      final lost = (indexOnDisk(groupDir())[originKey(1)] as Map<String, Object?>)['lost'] as List<Object?>;
+      expect(lost, [
+        [1, 12]
+      ]);
+    });
+
+    test('an envelope evicted by a batch that declared it superseded is not lost', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * GroupLog.diskBlockBytes));
+      final author = origin(1);
+      log.storeBatch(log.planBatch(pushedFrames(author, [1, 2, 3]), {
+        author: [SeqRange(0, 3)]
+      }));
+
+      log.storeBatch(log.planBatch(pushedFrames(author, [4]), {
+        author: [SeqRange(0, 4)]
+      }));
+
+      expect(log.heldSeqs(author), [2, 3, 4]);
+      expect(log.hasLost(author, 1, 4), isFalse);
+    });
+
+    test('a batch with an origin past the origin cap is refused before anything is written', () {
+      final log = openLog();
+      final frames = [
+        for (var i = 0; i <= GroupLog.maxOrigins; i++) (origin: originOfIndex(i), seq: 1, frame: frame(1)),
+      ];
+
+      expect(() => log.planBatch(frames, const {}), throwsA(isA<OriginCapExceeded>()));
+      expect(log.relayVector(), isEmpty);
+    });
+
+    test('an eviction marks no seq lost that the author never declared, so a later push of it is stored', () {
+      const size = 10;
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes));
+      final author = origin(1);
+      final other = origin(2);
+      // Seq 10 arrives before 1-9, so nothing declares 1-9.
+      log.store(author, 10, frame(size));
+      log.store(other, 1, frame(size));
+      log.store(other, 2, frame(size));
+
+      expect(log.hasLost(author, 10, 10), isTrue, reason: 'the full log evicted the oldest envelope');
+      expect(log.hasLost(author, 1, 9), isFalse);
+      expect(log.store(author, 5, frame(size)), isTrue, reason: 'a lost seq would be refused while the log is full');
+    });
+
+    test('an index whose ranges are unordered, overlapping or adjacent is unreadable', () {
+      final malformed = {
+        'unordered': [
+          [5, 6],
+          [1, 2]
+        ],
+        'overlapping': [
+          [1, 4],
+          [3, 6]
+        ],
+        'adjacent': [
+          [1, 2],
+          [3, 4]
+        ],
+      };
+      for (final MapEntry(key: name, value: covered) in malformed.entries) {
+        writeIndex(groupDir(name), covered);
+        expect(() => openLog(config, name), throwsStateError, reason: name);
+      }
+    });
+
+    test('an index over a range cap loads and reports it', () {
+      writeIndex(groupDir(), [
+        [1, 1],
+        [3, 3],
+        [5, 5]
+      ]);
+
+      final log = openLog(const RelayConfig(maxRangesPerSeqSet: 2));
+
+      expect(log.isOverRangeCap, isTrue);
+      expect(log.topOf(origin(1)), 1);
+    });
+
+    test('a batch whose envelopes are all duplicates writes no index', () {
+      final log = openLog();
+      final author = origin(1);
+      void storeBatch() {
+        log.storeBatch(log.planBatch(pushedFrames(author, [1, 2, 3]), {
+          author: [SeqRange(0, 3)]
+        }));
+        log.persistIndex();
+      }
+
+      storeBatch();
+      final index = File('${groupDir().path}/index.json')..deleteSync();
+      storeBatch();
+
+      expect(index.existsSync(), isFalse);
+    });
+  });
+
+  group('disk cost', () {
+    const block = GroupLog.diskBlockBytes;
+    const roomy = RelayConfig(logBytesLimit: 1 << 30, maxManifestsPerOrigin: 10000, maxManifestsCoveringSeq: 10000);
+
+    test('a file counts as whole 4 KiB blocks, at least one', () {
+      expect([0, 1, block, block + 1, 5000].map(GroupLog.diskCost), [block, block, block, 2 * block, 2 * block]);
+    });
+
+    test('the default log limit is 1 GiB', () {
+      expect(const RelayConfig().logBytesLimit, 1 << 30);
+    });
+
+    test('a 5 000-byte envelope counts as 8 192 bytes, also after a restart', () {
+      final log = openLog(roomy);
+      log.store(origin(1), 1, frame(5000));
+
+      expect(log.chargedBytes, 8192);
+      expect(openLog(roomy).chargedBytes, 8192);
+    });
+
+    test('10 000 manifests of 100 bytes count as 40 960 000 bytes, also after a restart', () {
+      final log = openLog(roomy);
+      for (var from = 0; from < 10000; from++) {
+        expect(log.storeManifest(origin(1), from, from + 1, frame(100)), ManifestOutcome.stored);
+      }
+
+      expect(log.chargedBytes, 40960000);
+      expect(openLog(roomy).chargedBytes, 40960000);
+    }, timeout: const Timeout(Duration(minutes: 5)));
+
+    test('a pruned manifest gives back its whole disk cost', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * block));
+      log.store(origin(1), 1, frame(10));
+      log.storeManifest(origin(1), 0, 1, frame(100));
+      log.store(origin(2), 1, frame(10)); // evicts the envelope of origin 1; its manifest now covers nothing
+
+      log.store(origin(2), 2, frame(10)); // pruning that manifest makes the room
+
+      expect(log.heldSeqs(origin(2)), [1, 2]);
+      expect(log.chargedBytes, 2 * block);
+    });
+
+    test('a re-push of a lost seq that fits by length but not by disk cost is refused', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * block + 1000));
+      pushRun(log, origin(1), 3, size: 100); // two envelopes fit: seq 1 is evicted
+      expect(log.hasLost(origin(1), 1, 1), isTrue);
+
+      final plan = log.planBatch(pushedFrames(origin(1), [1]), const {});
+      log.storeBatch(plan);
+
+      expect(plan.storedCount, 0, reason: 'the batch trial refuses the refill');
+      expect(log.store(origin(1), 1, frame(10)), isFalse, reason: 'a single store refuses it too');
+      expect(log.heldSeqs(origin(1)), [2, 3]);
     });
   });
 }
