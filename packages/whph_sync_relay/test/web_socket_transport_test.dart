@@ -10,9 +10,15 @@ import 'package:whph_sync_relay/whph_sync_relay.dart';
 const _opBinary = 0x2;
 const _opContinuation = 0x0;
 const _opPing = 0x9;
+const _opPong = 0xA;
+const _pongFrameStart = 0x80 | _opPong;
 const _closeProtocolError = 1002;
+const _closePolicyViolation = 1008;
 const _closeTooBig = 1009;
 const _mask = [0x11, 0x22, 0x33, 0x44];
+
+/// The documented number, not the constant: the tests must catch the cap growing.
+const _documentedControlFrameCap = 4;
 
 const _upgradeHead = 'GET /sync HTTP/1.1\r\n'
     'host: relay\r\n'
@@ -42,6 +48,11 @@ Uint8List _clientFrame(int opcode, List<int> payload, {bool fin = true}) {
   }
   return out.takeBytes();
 }
+
+/// [count] masked control frames of [opcode], each with a distinct payload.
+List<int> _controlFrames(int opcode, int count) => [
+      for (var i = 0; i < count; i++) ..._clientFrame(opcode, [i])
+    ];
 
 /// One relay-side transport and the raw client socket that opened it.
 final class _Link {
@@ -78,6 +89,13 @@ final class _Link {
 /// Waits until the client got the relay's whole response head.
 Future<void> _untilResponseHead(_Link link) async {
   while (!latin1.decode(link.received.toBytes()).contains('\r\n\r\n')) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// Waits until the client got [byte] from the relay after its `101` response.
+Future<void> _untilReceivedAfterUpgrade(_Link link, int byte) async {
+  while (!link.afterUpgrade.contains(byte)) {
     await Future<void>.delayed(const Duration(milliseconds: 10));
   }
 }
@@ -226,6 +244,22 @@ void main() {
       expect(link.afterUpgrade, isEmpty);
     });
 
+    test('a fifth ping or pong closes the connection as a policy violation', () async {
+      final atCap = await _connect(afterHead: [
+        ..._controlFrames(_opPing, _documentedControlFrameCap),
+        ..._clientFrame(_opBinary, [9]),
+      ]);
+      final overCapPings = await _connect(afterHead: _controlFrames(_opPing, _documentedControlFrameCap + 1));
+      final overCapPongs = await _connect(afterHead: _controlFrames(_opPong, _documentedControlFrameCap + 1));
+
+      expect(await atCap.transport!.receive(), [9]);
+      await overCapPings.clientDone;
+      await overCapPongs.clientDone;
+      expect(atCap.transport!.isClosed, isFalse);
+      expect(overCapPings.closeCode, _closePolicyViolation);
+      expect(overCapPongs.closeCode, _closePolicyViolation);
+    });
+
     test('the inbox holds one message', () async {
       // An unmasked frame is a protocol error, but only once it is parsed.
       final unmasked = [0x80 | _opBinary, 1, 3];
@@ -289,6 +323,20 @@ void main() {
   });
 
   group('after admission', () {
+    test('pings beyond the pre-admission cap get a pong and keep the session open', () async {
+      final link = await _connect();
+      link.transport!.acknowledgeAdmission();
+
+      link.client.add([
+        ..._controlFrames(_opPing, _documentedControlFrameCap + 1),
+        ..._clientFrame(_opBinary, [9]),
+      ]);
+
+      expect(await link.transport!.receive(), [9]);
+      await _untilReceivedAfterUpgrade(link, _pongFrameStart);
+      expect(link.transport!.isClosed, isFalse);
+    });
+
     test('a 9 KiB message is delivered', () async {
       final link = await _connect();
       link.transport!.acknowledgeAdmission();

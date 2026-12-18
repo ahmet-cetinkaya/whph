@@ -33,6 +33,10 @@ const defaultMaxQueuedFrames = 16;
 const preAdmissionMaxMessageBytes = 8 * 1024;
 const _preAdmissionMaxQueuedFrames = 1;
 
+/// Pings and pongs a peer may send before admission. Its client sends none,
+/// so a stream of them is a peer keeping the relay busy without a token.
+const _preAdmissionMaxControlFrames = 4;
+
 /// Largest frame header: 2 bytes, an 8-byte length and a 4-byte mask.
 const _maxFrameHeaderBytes = 14;
 
@@ -52,6 +56,7 @@ const _opPong = 0xA;
 const _maxControlPayload = 125;
 const _closeNormal = 1000;
 const _closeProtocolError = 1002;
+const _closePolicyViolation = 1008;
 const _closeTooBig = 1009;
 const _closeGrace = Duration(seconds: 5);
 const _initialBufferBytes = 4096;
@@ -177,6 +182,7 @@ final class RelayWebSocketTransport implements ISyncTransport {
   bool _paused = false;
   bool _pongPending = false;
   bool _admitted = false;
+  int _controlFramesBeforeAdmission = 0;
 
   // Every write waits for the one before it: two overlapping flushes on one
   // socket throw, which would close a healthy session.
@@ -335,6 +341,10 @@ final class RelayWebSocketTransport implements ISyncTransport {
   }
 
   void _onFrame(bool fin, int opcode, Uint8List payload) {
+    final isPingOrPong = opcode == _opPing || opcode == _opPong;
+    if (!_admitted && isPingOrPong && ++_controlFramesBeforeAdmission > _preAdmissionMaxControlFrames) {
+      return _closeNow(code: _closePolicyViolation);
+    }
     switch (opcode) {
       case _opPing:
         // Before admission a pong would only help an unauthenticated peer keep the connection busy.
