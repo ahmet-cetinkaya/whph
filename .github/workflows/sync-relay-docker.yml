@@ -118,10 +118,21 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
+      # The Dart version of the relay's build image, so the tests run on the toolchain the binary is built with.
+      - name: Read the Dart version of the build image
+        id: dart_version
+        run: |
+          version=$(sed -n 's/^FROM dart:\([0-9.]*\)@.*/\1/p' packages/whph_sync_relay/Dockerfile)
+          if [ -z "$version" ]; then
+            echo "::error::packages/whph_sync_relay/Dockerfile has no FROM dart:<version>@<digest> line."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Set up Dart
         uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
-          sdk: 3.14.2
+          sdk: ${{ steps.dart_version.outputs.version }}
 
       - name: Get relay test dependencies
         working-directory: packages/whph_sync_relay

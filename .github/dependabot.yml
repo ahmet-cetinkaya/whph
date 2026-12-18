@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # The relay image's base images are pinned by digest; this proposes their updates.
+  - package-ecosystem: docker
+    directory: /packages/whph_sync_relay
+    schedule:
+      interval: monthly
