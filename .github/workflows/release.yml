@@ -353,6 +353,9 @@ jobs:
             whph-v${{ needs.check-workflows.outputs.tag-version }}-windows-setup.exe
           name: ${{ needs.check-workflows.outputs.tag-name }}
           tag_name: ${{ needs.check-workflows.outputs.tag-name }}
+          # A new tag is created on the commit this run released, not on the default branch's latest commit.
+          # GitHub ignores this for a tag that already exists.
+          target_commitish: ${{ github.event.workflow_run.head_sha || github.sha }}
           draft: false
           prerelease: false
           generate_release_notes: true
@@ -375,10 +378,9 @@ jobs:
           echo "📦 Existing release: ${{ needs.check-workflows.outputs.tag-name }}"
 
   # A release made with GITHUB_TOKEN does not start other workflows, so the relay image is published from here.
-  # The image workflow stops when the tag does not resolve to the released commit. A manual run can publish no image
-  # for that reason: when its branch has moved past an existing tag, or when the release creates a new tag on the
-  # default branch while the run used another commit. To publish it, run the image workflow by hand with the tag and
-  # no sha.
+  # The image workflow stops when the tag does not resolve to the released commit. A manual run whose branch has
+  # moved past an existing tag therefore publishes no image. To publish it, run the image workflow by hand with the
+  # tag and no sha.
   publish-relay-image:
     needs: release
     permissions:
