@@ -42,10 +42,10 @@ jobs:
             exit 1
           fi
 
+      # No ref: the default checks out the run's commit, which the provenance names, even if the tag moves later.
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
           # Nothing after the checkout needs git credentials.
           persist-credentials: false
 
@@ -76,11 +76,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The event's commit is not the built one on the release and manual paths, so the label names it directly.
-      - name: Read the built commit
-        id: built_commit
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@dbef88086f6cef02e264edb7dbf63250c17cef6c # v5.5.0
@@ -92,8 +87,6 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }},enable=${{ steps.latest_release.outputs.is-latest }}
           flavor: |
             latest=${{ steps.latest_release.outputs.is-latest }}
-          labels: |
-            org.opencontainers.image.revision=${{ steps.built_commit.outputs.sha }}
 
       # A release tag that is not a semantic version gives no image tags.
       - name: Check the image tags
