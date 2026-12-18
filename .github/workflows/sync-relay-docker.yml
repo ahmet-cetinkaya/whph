@@ -35,20 +35,22 @@ env:
   RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
 
 jobs:
-  build-and-push:
+  # Builds and tests the image with a read-only token: the test runs package code, which must not be able to
+  # publish. The tested image goes to the push job as an artifact, so it is never rebuilt.
+  build-and-test:
     runs-on: ubuntu-latest
-    # One build per tag at a time. Job-level concurrency cannot read env, so the expression is repeated.
-    concurrency:
-      group: sync-relay-image-${{ inputs.tag || github.event.release.tag_name }}
     permissions:
       contents: read
-      packages: write
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
+          # Nothing after the checkout needs git credentials.
+          persist-credentials: false
 
       # A tag that was moved after the release, or a release run from a branch that moved past the tag, would
       # publish code that was not released. To rebuild such a tag on purpose, run this workflow with no sha.
@@ -66,13 +68,6 @@ jobs:
           fi
         env:
           EXPECTED_SHA: ${{ inputs.sha }}
-
-      - name: Log in to the Container registry
-        uses: docker/login-action@e92390c5fb421da1463c202d546fed0ec5c39f20 # v3.1.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
 
       # Only the repository's latest release may move the latest and major.minor tags, so rebuilding an older
       # tag never points them back at an older image. A prerelease is never the latest release.
@@ -103,11 +98,87 @@ jobs:
           labels: |
             org.opencontainers.image.revision=${{ steps.built_commit.outputs.sha }}
 
-      - name: Build and push Docker image
+      # A release tag that is not a semantic version gives no image tags.
+      - name: Check the image tags
+        run: |
+          if [ -z "$IMAGE_TAGS" ]; then
+            echo "::error::Tag $RELEASE_TAG gives no image tags; release tags look like v1.2.3."
+            exit 1
+          fi
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+
+      - name: Build Docker image
         uses: docker/build-push-action@2cdde995de11925a030ce8070c3d77a52ffcf1c0 # v5.3.0
         with:
           context: .
           file: packages/whph_sync_relay/Dockerfile
-          push: true
+          load: true
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
+        with:
+          sdk: 3.14.2
+
+      - name: Get relay test dependencies
+        working-directory: packages/whph_sync_relay
+        run: dart pub get --enforce-lockfile
+
+      # Runs the container suite, including a restart, against the image just built. A failure pushes nothing.
+      - name: Test Docker image
+        run: IMAGE="$(head -n 1 <<<"$IMAGE_TAGS")" bash packages/whph_sync_relay/tool/run_container_e2e.sh
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+
+      - name: Save the tested image
+        run: |
+          mapfile -t tags <<<"$IMAGE_TAGS"
+          docker save --output "$RUNNER_TEMP/relay-image.tar" "${tags[@]}"
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+
+      - name: Upload the tested image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: relay-image
+          path: ${{ runner.temp }}/relay-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  # Runs no repository code: it only loads the tested image and pushes its tags.
+  push:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    # One push per tag at a time. Job-level concurrency cannot read env, so the expression is repeated.
+    concurrency:
+      group: sync-relay-image-${{ inputs.tag || github.event.release.tag_name }}
+    permissions:
+      packages: write
+
+    steps:
+      - name: Download the tested image
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: relay-image
+          path: ${{ runner.temp }}
+
+      - name: Load the tested image
+        run: docker load --input "$RUNNER_TEMP/relay-image.tar"
+
+      - name: Log in to the Container registry
+        uses: docker/login-action@e92390c5fb421da1463c202d546fed0ec5c39f20 # v3.1.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push Docker image
+        run: |
+          for tag in $IMAGE_TAGS; do
+            docker push "$tag"
+          done
+        env:
+          IMAGE_TAGS: ${{ needs.build-and-test.outputs.tags }}
