@@ -621,6 +621,34 @@ void main() {
     expect(await other.statusLine(), 'HTTP/1.1 404 Not Found');
   });
 
+  test('a head that never ends is refused once the client sent at most 8 KiB and one step more', () async {
+    // The documented limit, not the constant: the test must catch the constant growing.
+    const headLimit = 8 * 1024;
+    const step = 4 * 1024;
+    const maxSteps = 32;
+    // Long enough that a loaded machine sees the close before the next step,
+    // short enough that 4 steps fit in the 2 s head timeout.
+    const settle = Duration(milliseconds: 500);
+    // One header line of exactly [step] bytes: the head grows by one step per write and never ends.
+    const linePrefix = 'x-filler: ';
+    final headerLine = latin1.encode('$linePrefix${'a' * (step - linePrefix.length - 2)}\r\n');
+    await startRelay();
+    final client = await _RawClient.open(relay.boundPort!, 'GET /sync HTTP/1.1\r\n');
+
+    // Loopback buffers take a whole 1 MiB write, so the test waits for the
+    // relay to close after each step instead of waiting for a write to fail.
+    var sentBytes = 0;
+    for (var steps = 0; steps < maxSteps && !client.isClosed; steps++) {
+      client.socket.add(headerLine);
+      sentBytes += step;
+      await client.closed.timeout(settle, onTimeout: () {});
+    }
+
+    expect(client.isClosed, isTrue);
+    expect(sentBytes, lessThanOrEqualTo(headLimit + step));
+    expect(await client.statusLine(), 'HTTP/1.1 431 Request Header Fields Too Large');
+  });
+
   test('1000 refusals of one reason write the first line at once and one summary', () async {
     const requests = 1000;
     const batch = 50;
