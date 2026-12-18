@@ -76,6 +76,7 @@ final class GroupLog {
 
   Map<String, int> _evictedPerMember = {};
   DateTime? _lastCompletedSession;
+  late DateTime _createdAt;
   bool _dormantNoted = false;
 
   Map<String, _Member> _members = {};
@@ -104,24 +105,20 @@ final class GroupLog {
   /// What the log's files cost against [RelayConfig.logBytesLimit] (see [diskCost]).
   int get chargedBytes => _chargedBytes;
 
-  /// Newest sign of life: a completed session or a member connecting.
-  DateTime? get _lastActivity {
+  /// Newest sign of life: a completed session or a member connecting. A
+  /// group without either, such as one whose pins were all collected before
+  /// any session completed, counts from its creation (D15).
+  DateTime get _lastActivity {
     var newest = _lastCompletedSession;
     for (final member in _members.values) {
       if (newest == null || member.lastSeen.isAfter(newest)) newest = member.lastSeen;
     }
-    return newest;
+    return newest ?? _createdAt;
   }
 
-  bool get isDormant {
-    final last = _lastActivity;
-    return last != null && DateTime.now().difference(last) > config.dormantAfter;
-  }
+  bool get isDormant => DateTime.now().difference(_lastActivity) > config.dormantAfter;
 
-  bool get isReclaimable {
-    final last = _lastActivity;
-    return last != null && DateTime.now().difference(last) > config.reclaimAfter;
-  }
+  bool get isReclaimable => DateTime.now().difference(_lastActivity) > config.reclaimAfter;
 
   bool get isDormantNoted => _dormantNoted;
 
@@ -628,6 +625,17 @@ final class GroupLog {
     }
   }
 
+  /// Moves the group's creation and every member's last visit back by [age].
+  void backdateCreationForTest(Duration age) {
+    final stamp = DateTime.now().subtract(age);
+    _createdAt = stamp;
+    for (final member in _members.values) {
+      member.lastSeen = stamp;
+    }
+    _writeMeta();
+    _writeMembers();
+  }
+
   void backdateLastSessionForTest(Duration age) {
     final stamp = DateTime.now().subtract(age);
     _lastCompletedSession = stamp;
@@ -844,15 +852,23 @@ final class GroupLog {
 
   void _loadMeta() {
     final file = File('${directory.path}/$_metaFileName');
-    if (!file.existsSync()) return;
-    try {
-      final meta = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
-      final last = meta['last_completed_session'] as String?;
-      if (last != null) _lastCompletedSession = DateTime.parse(last);
-      _dormantNoted = (meta['dormant_noted'] as bool?) ?? false;
-    } on Object {
-      throw StateError('meta.json in ${directory.path} is unreadable');
+    DateTime? created;
+    if (file.existsSync()) {
+      try {
+        final meta = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+        final last = meta['last_completed_session'] as String?;
+        if (last != null) _lastCompletedSession = DateTime.parse(last);
+        _dormantNoted = (meta['dormant_noted'] as bool?) ?? false;
+        final createdText = meta['created_at'] as String?;
+        if (createdText != null) created = DateTime.parse(createdText);
+      } on Object {
+        throw StateError('meta.json in ${directory.path} is unreadable');
+      }
     }
+    _createdAt = created ?? DateTime.now();
+    // A new group, or one from before creation was recorded, keeps this time
+    // across restarts, so its reclaim clock is not reset by each one (D15).
+    if (created == null) _writeMeta();
   }
 
   void _writeMeta() {
@@ -861,6 +877,7 @@ final class GroupLog {
       utf8.encode(jsonEncode({
         'last_completed_session': _lastCompletedSession?.toIso8601String(),
         'dormant_noted': _dormantNoted,
+        'created_at': _createdAt.toIso8601String(),
       })),
     );
   }

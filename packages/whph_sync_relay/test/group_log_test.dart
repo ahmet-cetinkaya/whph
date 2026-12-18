@@ -606,6 +606,31 @@ void main() {
       expect(openLog().cursorOf('a', origin(1)), 2);
     });
 
+    test('a group that never completed a session is reclaimed once its creation is past the reclaim age', () {
+      final log = openLog();
+      log.checkOrPin('a', 'aa');
+      pushRun(log, origin(1), 2);
+      log.backdateCreationForTest(const Duration(days: 95));
+
+      final reopened = openLog()..sweep();
+
+      expect(reopened.memberIds(), isEmpty, reason: 'the stale pin was collected');
+      expect(reopened.readEnvelope(origin(1), 1), isNull);
+      expect(reopened.relayVector(), isEmpty);
+    });
+
+    test('a group loaded without a creation time gains one and is not reclaimed at once', () {
+      final log = openLog();
+      pushRun(log, origin(1), 2);
+      final meta = File('${groupDir().path}/meta.json')
+        ..writeAsStringSync(jsonEncode({'last_completed_session': null, 'dormant_noted': false}));
+
+      final reopened = openLog()..sweep();
+
+      expect(jsonDecode(meta.readAsStringSync()), contains('created_at'));
+      expect(reopened.readEnvelope(origin(1), 1), isNotNull);
+    });
+
     test('a group is reclaimed after 90 days idle and answers empty', () {
       final log = openLog();
       log.checkOrPin('a', 'aa');
