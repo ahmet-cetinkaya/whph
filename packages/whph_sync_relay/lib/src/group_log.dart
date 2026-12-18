@@ -66,6 +66,14 @@ final class GroupLog {
   /// Most gap ranges one `RelayGap` message reports.
   static const maxGapRanges = 1024;
 
+  /// The file system block a log file is charged in.
+  static const diskBlockBytes = 4096;
+
+  /// What a file of [length] bytes costs against [RelayConfig.logBytesLimit]:
+  /// whole blocks, at least one. Many small files then cannot take more disk
+  /// than the limit allows.
+  static int diskCost(int length) => math.max(1, (length + diskBlockBytes - 1) ~/ diskBlockBytes) * diskBlockBytes;
+
   Map<String, int> _evictedPerMember = {};
   DateTime? _lastCompletedSession;
   bool _dormantNoted = false;
@@ -73,7 +81,7 @@ final class GroupLog {
   Map<String, _Member> _members = {};
   final Map<OriginId, _OriginState> _origins = {};
   final Map<String, OriginRegistration> _registrations = {};
-  int _totalBytes = 0;
+  int _chargedBytes = 0;
   int _insertionCounter = 0;
   int _acksSinceFlush = 0;
   bool _indexDirty = false;
@@ -91,6 +99,9 @@ final class GroupLog {
   Directory get _logRoot => Directory('${directory.path}/$_logDirName');
 
   DateTime? get lastCompletedSession => _lastCompletedSession;
+
+  /// What the log's files cost against [RelayConfig.logBytesLimit] (see [diskCost]).
+  int get chargedBytes => _chargedBytes;
 
   /// Newest sign of life: a completed session or a member connecting.
   DateTime? get _lastActivity {
@@ -313,7 +324,7 @@ final class GroupLog {
     // lagging member would never settle. Otherwise the member keeps its gap
     // status until it syncs by LAN.
     final refill = state.lost.contains(seq);
-    if (refill && (!refillsAllowed || _totalBytes + frame.length > config.logBytesLimit)) {
+    if (refill && (!refillsAllowed || _chargedBytes + diskCost(frame.length) > config.logBytesLimit)) {
       _capPressure = true;
       return false;
     }
@@ -324,7 +335,7 @@ final class GroupLog {
     _insertSorted(state.seqs, seq);
     state.markStored(seq);
     if (refill) _rewindDeliveryBelow(origin, seq);
-    _totalBytes += frame.length;
+    _chargedBytes += diskCost(frame.length);
     _indexDirty = true;
     return true;
   }
@@ -359,7 +370,7 @@ final class GroupLog {
   /// The batch's re-pushes of lost seqs are all stored or all refused: stored
   /// only when every envelope the batch stores fits under the byte limit
   /// together. One answer for the batch lets the trial and [storeBatch] reach
-  /// the same sets, and a refill never causes an eviction.
+  /// the same sets, and the envelopes of a refill never cause an eviction.
   BatchPlan planBatch(List<PushedFrame> frames, Map<OriginId, List<SeqRange>> ranges) {
     final trial = <OriginId, _OriginState>{};
     _OriginState trialStateOf(OriginId origin) => trial.putIfAbsent(origin, () {
@@ -378,7 +389,7 @@ final class GroupLog {
       final state = trialStateOf(pushed.origin);
       final held = _origins[pushed.origin]?.entries.containsKey(pushed.seq) ?? false;
       if (held || state.isSettled(pushed.seq)) continue;
-      storedBytes += pushed.frame.length;
+      storedBytes += diskCost(pushed.frame.length);
       if (state.lost.contains(pushed.seq)) {
         refills.add(pushed);
         continue;
@@ -386,7 +397,7 @@ final class GroupLog {
       state.markStored(pushed.seq);
       storedCount++;
     }
-    final refillsStored = refills.isNotEmpty && _totalBytes + storedBytes <= config.logBytesLimit;
+    final refillsStored = refills.isNotEmpty && _chargedBytes + storedBytes <= config.logBytesLimit;
     if (refillsStored) {
       for (final refill in refills) {
         trialStateOf(refill.origin).markStored(refill.seq);
@@ -500,7 +511,7 @@ final class GroupLog {
     final file = File('${_originDir(origin).path}/${_seqName(from)}-${_seqName(to)}$_manifestSuffix');
     _writeAtomic(file, bytes);
     state.manifests[(from, to)] = _ManifestRef(from, to, file, bytes.length);
-    _totalBytes += bytes.length;
+    _chargedBytes += diskCost(bytes.length);
     _evictOldestIfNeeded();
     return ManifestOutcome.stored;
   }
@@ -600,7 +611,7 @@ final class GroupLog {
       }
     }
     _pruneManifests();
-    if (_totalBytes <= config.logBytesLimit ~/ 2) _capPressure = false;
+    if (_chargedBytes <= config.logBytesLimit ~/ 2) _capPressure = false;
     _writeIndexIfDirty();
   }
 
@@ -684,7 +695,7 @@ final class GroupLog {
     final entry = state.entries.remove(seq);
     if (entry == null) return null;
     state.seqs.remove(seq);
-    _totalBytes -= entry.size;
+    _chargedBytes -= diskCost(entry.size);
     return entry;
   }
 
@@ -706,7 +717,7 @@ final class GroupLog {
     for (final state in _origins.values) {
       state.manifests.removeWhere((_, m) {
         if (_hasSeqIn(state.seqs, m.from, m.to)) return false;
-        _totalBytes -= m.size;
+        _chargedBytes -= diskCost(m.size);
         try {
           m.file.deleteSync();
         } on FileSystemException {
@@ -749,10 +760,10 @@ final class GroupLog {
   /// log fits. Per origin the evicted seqs are always the lowest, so what is
   /// lost stays a clean prefix that the lost set records.
   void _evictOldestIfNeeded({Map<OriginId, SeqSet> supersededByBatch = const {}}) {
-    if (_totalBytes <= config.logBytesLimit) return;
+    if (_chargedBytes <= config.logBytesLimit) return;
     _pruneManifests();
     final doomed = <File>[];
-    while (_totalBytes > config.logBytesLimit) {
+    while (_chargedBytes > config.logBytesLimit) {
       final victim = _oldestOrigin();
       if (victim == null) break;
       final state = _origins[victim]!;
@@ -800,7 +811,7 @@ final class GroupLog {
     if (_logRoot.existsSync()) _logRoot.deleteSync(recursive: true);
     _logRoot.createSync(recursive: true);
     _origins.clear();
-    _totalBytes = 0;
+    _chargedBytes = 0;
     for (final member in _members.values) {
       member.cursors.clear();
       member.delivered.clear();
@@ -983,7 +994,7 @@ final class GroupLog {
       }
     }
     _repairAfterCrash();
-    _capPressure = _totalBytes > config.logBytesLimit ~/ 2;
+    _capPressure = _chargedBytes > config.logBytesLimit ~/ 2;
     _writeIndexIfDirty();
   }
 
@@ -1009,7 +1020,7 @@ final class GroupLog {
       final size = file.lengthSync();
       state.entries[seq] = _Entry(file, size, ++_insertionCounter);
       state.seqs.add(seq);
-      _totalBytes += size;
+      _chargedBytes += diskCost(size);
     } else if (name.endsWith(_manifestSuffix)) {
       final parts = name.substring(0, name.length - _manifestSuffix.length).split('-');
       final from = parts.length == 2 ? int.tryParse(parts[0]) : null;
@@ -1017,7 +1028,7 @@ final class GroupLog {
       if (from == null || to == null) return;
       final size = file.lengthSync();
       state.manifests[(from, to)] = _ManifestRef(from, to, file, size);
-      _totalBytes += size;
+      _chargedBytes += diskCost(size);
     }
   }
 

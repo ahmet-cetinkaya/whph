@@ -15,7 +15,7 @@ void main() {
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('whph-relay-grouplog-');
-    config = const RelayConfig(logBytesLimit: 1000, memberCountLimit: 3, cursorFlushEvery: 1);
+    config = const RelayConfig(logBytesLimit: 100 * GroupLog.diskBlockBytes, memberCountLimit: 3, cursorFlushEvery: 1);
   });
 
   tearDown(() async {
@@ -160,9 +160,9 @@ void main() {
     });
 
     test('an ack that leaves a gap does not move the cursor over it', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1));
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes, cursorFlushEvery: 1));
       log.checkOrPin('b', 'bb');
-      pushRun(log, origin(1), 6, size: 100); // 250 bytes holds two: 1-4 are evicted
+      pushRun(log, origin(1), 6, size: 100); // the limit holds two: 1-4 are evicted
       expect(log.hasLost(origin(1), 1, 4), isTrue);
 
       log.acknowledge('b', origin(1), [5, 6]);
@@ -202,7 +202,7 @@ void main() {
   });
 
   group('lagging members (no silent loss)', () {
-    RelayConfig tight() => const RelayConfig(logBytesLimit: 250, cursorFlushEvery: 1);
+    RelayConfig tight() => const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes, cursorFlushEvery: 1);
 
     test('under cap pressure the relay asks for no re-push of lost data', () {
       final log = openLog(tight());
@@ -477,7 +477,7 @@ void main() {
     });
 
     test('count toward the byte cap', () {
-      final log = openLog(const RelayConfig(logBytesLimit: 300));
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * GroupLog.diskBlockBytes));
       pushRun(log, origin(1), 2, size: 50);
       log.storeManifest(origin(1), 0, 2, bytes(manifest(origin(1), 0, 2)));
       log.storeManifest(origin(1), 0, 1, bytes(manifest(origin(1), 0, 1)));
@@ -690,7 +690,7 @@ void main() {
     test('evictions under declared holes keep lost at one range, and the index reloads', () {
       const evictions = 2000;
       const size = 10;
-      const limited = RelayConfig(logBytesLimit: evictions * size);
+      const limited = RelayConfig(logBytesLimit: evictions * GroupLog.diskBlockBytes);
       final log = openLog(limited);
       final author = origin(1);
       // The author holds the even seqs; the odd ones are superseded cells it declared.
@@ -701,7 +701,7 @@ void main() {
       log.declareCoverage(author, 0, 2 * evictions, present: evens);
 
       // One envelope of another origin as large as the log evicts all of the author's.
-      log.store(origin(2), 1, frame(evictions * size));
+      log.store(origin(2), 1, frame(evictions * GroupLog.diskBlockBytes));
 
       expect(log.heldSeqs(author), isEmpty);
       final lost = (indexOnDisk(groupDir())[originKey(1)] as Map<String, Object?>)['lost'] as List<Object?>;
@@ -710,14 +710,13 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 2))); // 2 000 synced writes
 
     test('a batch of re-pushes the full log refuses is tried as refused, so it cannot split lost past the cap', () {
-      const size = 10;
       const seqs = 20;
-      final log = openLog(const RelayConfig(logBytesLimit: seqs * size, maxRangesPerSeqSet: 4));
+      final log = openLog(const RelayConfig(logBytesLimit: seqs * GroupLog.diskBlockBytes, maxRangesPerSeqSet: 4));
       final author = origin(1);
       log.storeBatch(log.planBatch(pushedFrames(author, [for (var seq = 1; seq <= seqs; seq++) seq]), {
         author: [SeqRange(0, seqs)]
       }));
-      log.store(origin(2), 1, frame(seqs * size));
+      log.store(origin(2), 1, frame(seqs * GroupLog.diskBlockBytes));
       expect(log.hasLost(author, 1, seqs), isTrue, reason: 'the full log evicted every envelope of the author');
 
       // Kept lost, seqs 2, 4, ..., 12 would each stand alone once the declared
@@ -738,7 +737,7 @@ void main() {
 
     test('a batch that evicts its own envelopes leaves their declared run as one lost range', () {
       const size = 10;
-      final log = openLog(const RelayConfig(logBytesLimit: 20 * size, maxRangesPerSeqSet: 4));
+      final log = openLog(const RelayConfig(logBytesLimit: 20 * GroupLog.diskBlockBytes, maxRangesPerSeqSet: 4));
       final author = origin(1);
       // High seqs fill the log; nothing declares the seqs below them.
       for (var seq = 1000; seq < 1020; seq++) {
@@ -758,8 +757,7 @@ void main() {
     });
 
     test('an envelope evicted by a batch that declared it superseded is not lost', () {
-      const size = 10;
-      final log = openLog(const RelayConfig(logBytesLimit: 3 * size));
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * GroupLog.diskBlockBytes));
       final author = origin(1);
       log.storeBatch(log.planBatch(pushedFrames(author, [1, 2, 3]), {
         author: [SeqRange(0, 3)]
@@ -785,7 +783,7 @@ void main() {
 
     test('an eviction marks no seq lost that the author never declared, so a later push of it is stored', () {
       const size = 10;
-      final log = openLog(const RelayConfig(logBytesLimit: 2 * size));
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * GroupLog.diskBlockBytes));
       final author = origin(1);
       final other = origin(2);
       // Seq 10 arrives before 1-9, so nothing declares 1-9.
@@ -847,6 +845,62 @@ void main() {
       storeBatch();
 
       expect(index.existsSync(), isFalse);
+    });
+  });
+
+  group('disk cost', () {
+    const block = GroupLog.diskBlockBytes;
+    const roomy = RelayConfig(logBytesLimit: 1 << 30, maxManifestsPerOrigin: 10000, maxManifestsCoveringSeq: 10000);
+
+    test('a file counts as whole 4 KiB blocks, at least one', () {
+      expect([0, 1, block, block + 1, 5000].map(GroupLog.diskCost), [block, block, block, 2 * block, 2 * block]);
+    });
+
+    test('the default log limit is 1 GiB', () {
+      expect(const RelayConfig().logBytesLimit, 1 << 30);
+    });
+
+    test('a 5 000-byte envelope counts as 8 192 bytes, also after a restart', () {
+      final log = openLog(roomy);
+      log.store(origin(1), 1, frame(5000));
+
+      expect(log.chargedBytes, 8192);
+      expect(openLog(roomy).chargedBytes, 8192);
+    });
+
+    test('10 000 manifests of 100 bytes count as 40 960 000 bytes, also after a restart', () {
+      final log = openLog(roomy);
+      for (var from = 0; from < 10000; from++) {
+        expect(log.storeManifest(origin(1), from, from + 1, frame(100)), ManifestOutcome.stored);
+      }
+
+      expect(log.chargedBytes, 40960000);
+      expect(openLog(roomy).chargedBytes, 40960000);
+    }, timeout: const Timeout(Duration(minutes: 5)));
+
+    test('a pruned manifest gives back its whole disk cost', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * block));
+      log.store(origin(1), 1, frame(10));
+      log.storeManifest(origin(1), 0, 1, frame(100));
+      log.store(origin(2), 1, frame(10)); // evicts the envelope of origin 1; its manifest now covers nothing
+
+      log.store(origin(2), 2, frame(10)); // pruning that manifest makes the room
+
+      expect(log.heldSeqs(origin(2)), [1, 2]);
+      expect(log.chargedBytes, 2 * block);
+    });
+
+    test('a re-push of a lost seq that fits by length but not by disk cost is refused', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 2 * block + 1000));
+      pushRun(log, origin(1), 3, size: 100); // two envelopes fit: seq 1 is evicted
+      expect(log.hasLost(origin(1), 1, 1), isTrue);
+
+      final plan = log.planBatch(pushedFrames(origin(1), [1]), const {});
+      log.storeBatch(plan);
+
+      expect(plan.storedCount, 0, reason: 'the batch trial refuses the refill');
+      expect(log.store(origin(1), 1, frame(10)), isFalse, reason: 'a single store refuses it too');
+      expect(log.heldSeqs(origin(1)), [2, 3]);
     });
   });
 }

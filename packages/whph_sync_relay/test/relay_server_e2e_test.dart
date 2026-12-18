@@ -878,7 +878,8 @@ void main() {
 
   test('the relay tells a lagging member which ranges it lost and never skips them', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
@@ -903,7 +904,8 @@ void main() {
 
   test('a member that closes the gap by LAN stops seeing it', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
@@ -925,7 +927,7 @@ void main() {
     final size = envelope(originOf(10), 1, 'A').encode().length;
     await startRelay(
         config: RelayConfig(
-      logBytesLimit: size * 3,
+      logBytesLimit: GroupLog.diskCost(size) * 3,
       maxIngestEnvelopesPerSession: 8,
       minSecondsBetweenHandshakesPerSource: 0,
       maxAcceptsPerSourcePer10s: _loopbackAccepts,
@@ -954,7 +956,8 @@ void main() {
 
   test('a lost range that has room again is re-pushed by the author and delivered to the lagging member', () async {
     final size = envelope(originOf(11), 1, 'A').encode().length;
-    await startRelay(config: RelayConfig(logBytesLimit: size * 3, minSecondsBetweenHandshakesPerSource: 0));
+    await startRelay(
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 3, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(11);
     await sync('slow');
     await authorSession('A', origin, 4); // seq 1 is evicted for slow

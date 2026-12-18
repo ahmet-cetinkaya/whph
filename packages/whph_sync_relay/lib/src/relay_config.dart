@@ -21,7 +21,7 @@ final class RelayConfig {
     this.handshakeBurst = 40,
     this.handshakeDeadline = const Duration(seconds: 10),
     this.idleFrameTimeout = const Duration(seconds: 90),
-    this.logBytesLimit = 256 * 1024 * 1024,
+    this.logBytesLimit = 1024 * 1024 * 1024,
     this.memberCountLimit = 32,
     this.cursorFlushEvery = 50,
     this.dormantAfter = const Duration(days: 30),
@@ -76,7 +76,9 @@ final class RelayConfig {
   /// Close when no frame arrives for this long while a session is open.
   final Duration idleFrameTimeout;
 
-  /// Per-group log byte bound with oldest-first eviction (FR-107).
+  /// Per-group log byte bound with oldest-first eviction (FR-107). Each file
+  /// counts at its disk cost, its size rounded up to whole 4 KiB blocks
+  /// (`GroupLog.diskCost`), so the default holds about 262 000 small files.
   final int logBytesLimit;
 
   /// Members allowed per group token (FR-107; default covers a personal

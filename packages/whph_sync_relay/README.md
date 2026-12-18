@@ -109,8 +109,9 @@ cursors on the next session; only delivery latency is affected.
 ## Limits and tuning
 
 Defaults (override in `RelayConfig` when embedding): frame ≤ 8 MiB, value
-≤ 2 MiB, batch ≤ 1 000 changes (same as a LAN peer), log bytes limit 256 MiB with
-oldest-first eviction, 32 members per token, dormant group marked after
+≤ 2 MiB, batch ≤ 1 000 changes (same as a LAN peer), log bytes limit 1 GiB with
+oldest-first eviction (each file counts as its size rounded up to whole 4 KiB
+blocks, at least one), 32 members per token, dormant group marked after
 30 days, storage reclaimed after 90 days.
 
 ## Operational notes
@@ -262,6 +263,10 @@ never logged.
 - **Exit 64, configuration error:** one 64-character lowercase hex token per line, and a 64-character key.
 - **HTTP 429 for a second device:** see the per-address limits above.
 - **Token changes:** the relay reads `tokens.txt` at start, so restart it after an edit.
-- **Disk:** each group log is capped at 256 MiB, oldest first; devices that fell behind see a gap and sync
-  over LAN.
+- **Disk:** each group log is capped at 1 GiB, oldest first; devices that fell behind see a gap and sync
+  over LAN. Each token is one group, and a removed token's group stays until it is reclaimed after 90
+  idle days, so size the volume as disk ≈ (tokens + tokens removed in the last 90 days) × 1 GiB (lower
+  `logBytesLimit` when embedding to need less). Deleting a removed token's group directory frees its space
+  at once. A full group holds up to about 262 000 small files, one inode each: check that the volume has
+  enough inodes (on ext4, `mkfs.ext4 -i 4096` gives one per 4 KiB).
 - **Read-only root file system** works if `/data/relay-state` is a writable volume.
