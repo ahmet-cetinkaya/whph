@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:test/test.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
+import 'support_cli.dart';
+
 const _staticKeyHex = '0303030303030303030303030303030303030303030303030303030303030303';
 const _tokenHex = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -64,26 +66,50 @@ void main() {
     expect(whileDown.exitCode, 1);
   });
 
-  /// Starts the relay command on [directory]'s state directory, with an owner-only key file and token file.
-  Future<Process> launchRelay(Directory directory) async {
-    final keyFile = File('${directory.path}/static.key')..writeAsStringSync(_staticKeyHex);
-    final tokenFile = File('${directory.path}/tokens.txt')..writeAsStringSync('$_tokenHex\n');
-    await Process.run('chmod', ['600', keyFile.path, tokenFile.path]);
-    final relay = await Process.start(Platform.resolvedExecutable, [
-      'run',
-      'bin/relay.dart',
-      '--port',
-      '0',
-      '--state-dir',
-      '${directory.path}/state',
-      '--token-file',
-      tokenFile.path,
-      '--static-key-file',
-      keyFile.path,
-    ]);
+  /// Starts the relay command with [flags]; the process is killed when the test ends.
+  Future<Process> startRelayProcess(List<String> flags, {Map<String, String> environment = const {}}) async {
+    final relay = await Process.start(
+        Platform.resolvedExecutable,
+        [
+          'run',
+          'bin/relay.dart',
+          ...flags,
+        ],
+        environment: environment);
     addTearDown(() => relay.kill(ProcessSignal.sigkill));
     return relay;
   }
+
+  /// Writes a key file (owner-only) and a token file with [tokenMode] into [directory]; returns the flags that name
+  /// them.
+  Future<List<String>> credentialFlags(Directory directory, {String tokenMode = '600'}) async {
+    final keyFile = File('${directory.path}/static.key')..writeAsStringSync(_staticKeyHex);
+    final tokenFile = File('${directory.path}/tokens.txt')..writeAsStringSync('$_tokenHex\n');
+    await Process.run('chmod', ['600', keyFile.path]);
+    await Process.run('chmod', [tokenMode, tokenFile.path]);
+    return ['--static-key-file', keyFile.path, '--token-file', tokenFile.path];
+  }
+
+  /// Starts the relay command on [directory]'s state directory, with an owner-only key file and token file.
+  Future<Process> launchRelay(Directory directory) async => startRelayProcess([
+        '--port',
+        '0',
+        '--state-dir',
+        '${directory.path}/state',
+        ...await credentialFlags(directory),
+      ]);
+
+  /// The exit code and error output of a relay that is expected to refuse [flags]. A missing refusal must neither
+  /// bind the default port nor write into the package directory.
+  Future<({int code, String errors})> refusedRelay(
+    Directory directory,
+    List<String> flags, {
+    Map<String, String> environment = const {},
+  }) async =>
+      refusedStart(await startRelayProcess(
+        ['--port', '0', '--state-dir', '${directory.path}/state', ...flags],
+        environment: environment,
+      ));
 
   /// Completes when [relay] reports that it listens, and fails with its exit code and error output when it exits
   /// first.
@@ -142,4 +168,103 @@ void main() {
 
     await untilListening(await launchRelay(directory));
   }, skip: Platform.isWindows ? 'needs chmod' : false, timeout: const Timeout(Duration(seconds: 90)));
+
+  group('key and token sources', () {
+    final skipOnWindows = Platform.isWindows ? 'needs chmod' : false;
+    const timeout = Timeout(Duration(seconds: 120));
+
+    for (final mode in ['644', '640', '604']) {
+      test('a token file with mode $mode is refused with exit 77, naming the file', () async {
+        final directory = await tempDirectory();
+        final flags = await credentialFlags(directory, tokenMode: mode);
+
+        final result = await refusedRelay(directory, flags);
+
+        expect(result.code, 77);
+        expect(result.errors, contains('token file ${directory.path}/tokens.txt must have 0600 permissions'));
+      }, skip: skipOnWindows, timeout: timeout);
+    }
+
+    test('--static-key is an unknown argument', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+
+      final result = await refusedRelay(directory, ['--static-key', _staticKeyHex, ...flags]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('unknown argument --static-key'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, timeout: timeout);
+
+    test('a value glued to an unknown argument is not printed', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+
+      final result = await refusedRelay(directory, ['--static-key=$_staticKeyHex', ...flags]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('unknown argument --static-key'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, timeout: timeout);
+
+    test('the environment key together with a key file is refused with exit 64', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+
+      final result = await refusedRelay(directory, flags, environment: {'WHPH_RELAY_STATIC_KEY': _staticKeyHex});
+
+      expect(result.code, 64);
+      expect(result.errors, contains('WHPH_RELAY_STATIC_KEY'));
+      expect(result.errors, contains('--static-key-file'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, skip: skipOnWindows, timeout: timeout);
+
+    test('the start log names the key source and never the key', () async {
+      for (final fromEnvironment in [false, true]) {
+        final directory = await tempDirectory();
+        final flags = await credentialFlags(directory);
+        final tokenFlags = flags.sublist(flags.indexOf('--token-file'));
+        final relay = await startRelayProcess(
+          ['--port', '0', '--state-dir', '${directory.path}/state', ...(fromEnvironment ? tokenFlags : flags)],
+          environment: fromEnvironment ? {'WHPH_RELAY_STATIC_KEY': _staticKeyHex} : const {},
+        );
+        final output = StringBuffer();
+        // The fingerprint is the last start line, so the whole start log is checked once it is there.
+        final startLogged = Completer<void>();
+        relay.stdout.transform(utf8.decoder).listen((text) {
+          output.write(text);
+          if (output.toString().contains('fingerprint: ') && !startLogged.isCompleted) startLogged.complete();
+        });
+        unawaited(relay.stderr.drain<void>());
+        await startLogged.future.timeout(const Duration(seconds: 60));
+
+        expect(output.toString(), contains('static-key source=${fromEnvironment ? 'env' : 'file'}'));
+        expect(output.toString(), isNot(contains(_staticKeyHex)));
+        relay.kill(ProcessSignal.sigterm);
+        await relay.exitCode.timeout(const Duration(seconds: 10));
+      }
+    }, skip: skipOnWindows, timeout: const Timeout(Duration(seconds: 240)));
+
+    test('a key with a sign inside a hex pair is refused with exit 64', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+      File(flags[1]).writeAsStringSync('+0' * 32);
+
+      final result = await refusedRelay(directory, flags);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('invalid static key'));
+    }, skip: skipOnWindows, timeout: timeout);
+
+    test('a token with a character that is not hex is refused with exit 64', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+      File(flags[3]).writeAsStringSync('${'+0' * 32}\n');
+
+      final result = await refusedRelay(directory, flags);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('line 1'));
+    }, skip: skipOnWindows, timeout: timeout);
+  });
 }

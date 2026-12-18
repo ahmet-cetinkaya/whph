@@ -10,6 +10,7 @@ import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 import 'group_log.dart';
+import 'hex.dart';
 import 'http_request_head.dart';
 import 'owner_only.dart';
 import 'refusal_log.dart';
@@ -276,7 +277,7 @@ final class RelayServer {
 
   Future<void> start() async {
     if (_listener != null) return;
-    _staticKey ??= await X25519KeyPair.fromPrivateKey(_hexDecode(credentials.staticKeyHex));
+    _staticKey ??= await X25519KeyPair.fromPrivateKey(hexToBytes(credentials.staticKeyHex));
     // Opening a group deletes its .tmp files, so the lock comes first.
     _stateLock ??= _lockStateDirectory();
     _openExistingGroups();
@@ -1082,14 +1083,6 @@ final class _InFlightBatch {
   /// envelopes, which are acknowledged but not sent.
   final List<(OriginId, int)> items;
   final ChangeBatchMessage? message;
-}
-
-Uint8List _hexDecode(String hex) {
-  final out = BytesBuilder();
-  for (var i = 0; i < hex.length; i += 2) {
-    out.addByte(int.parse(hex.substring(i, i + 2), radix: 16));
-  }
-  return out.takeBytes();
 }
 
 String _hexEncode(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
