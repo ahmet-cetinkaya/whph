@@ -100,6 +100,8 @@ final _runsAsRoot = Process.runSync('id', ['-u']).stdout.toString().trim() == '0
 
 const _procTcpTables = ['/proc/net/tcp', '/proc/net/tcp6'];
 const _closedSocketInode = '0';
+const _socketCloseTimeout = Duration(seconds: 10);
+const _socketPollInterval = Duration(milliseconds: 50);
 
 /// Sockets on [port] on this host that a process still holds open: listening
 /// or connected. A socket its process closed shows inode 0. Test files run
@@ -1077,7 +1079,11 @@ void main() {
       await socket.flush();
       socket.destroy();
     }
-    await Future<void>.delayed(const Duration(seconds: 1));
+    // On a loaded runner the relay can take more than a second to close all 40.
+    final deadline = DateTime.now().add(_socketCloseTimeout);
+    while (_openSocketsOnPort(port) > 1 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(_socketPollInterval);
+    }
 
     expect(_openSocketsOnPort(port), 1, reason: 'only the listener');
   });
