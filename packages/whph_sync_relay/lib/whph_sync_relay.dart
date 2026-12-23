@@ -11,5 +11,6 @@ export 'src/relay_config.dart';
 export 'src/relay_server.dart';
 export 'src/trusted_proxy.dart';
 export 'src/group_log.dart';
+export 'src/hex.dart';
 export 'src/http_request_head.dart';
 export 'src/web_socket_transport.dart';

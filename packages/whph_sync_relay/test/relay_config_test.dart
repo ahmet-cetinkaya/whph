@@ -1,8 +1,14 @@
+// Longer than the refusal limit of the helper, so a missing refusal is reported by the helper.
+@Timeout(Duration(seconds: 120))
+library;
+
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
+
+import 'support_cli.dart';
 
 void main() {
   late Directory tempDir;
@@ -17,6 +23,11 @@ void main() {
   tearDown(() async {
     await tempDir.delete(recursive: true);
   });
+
+  Future<({int code, String errors})> refusedRelay(List<String> flags) async => refusedStart(
+        await Process.start(
+            'dart', ['bin/relay.dart', '--port', '0', '--state-dir', '${tempDir.path}/state', ...flags]),
+      );
 
   Uint8List token(String hex) =>
       Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
@@ -54,20 +65,12 @@ void main() {
 
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
+    Process.runSync('chmod', ['0600', tokenFile.path]);
 
-    final result = Process.runSync(
-        'dart',
-        [
-          'bin/relay.dart',
-          '--static-key-file',
-          keyFile.path,
-          '--token-file',
-          tokenFile.path,
-        ],
-        workingDirectory: Directory.current.path);
+    final result = await refusedRelay(['--static-key-file', keyFile.path, '--token-file', tokenFile.path]);
 
-    expect(result.exitCode, 77);
-    expect(result.stderr, contains('0600 permissions'));
+    expect(result.code, 77);
+    expect(result.errors, contains('static key file ${keyFile.path} must have 0600 permissions'));
   });
 
   test('static key never appears in startup output or logs', () async {
@@ -77,6 +80,7 @@ void main() {
 
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
+    Process.runSync('chmod', ['0600', tokenFile.path]);
 
     final process = await Process.start(
         'dart',
@@ -124,22 +128,21 @@ void main() {
     if (Platform.isWindows) return;
     final keyFile = File('${tempDir.path}/unreadable.key')..writeAsStringSync(staticKeyHex);
     final tokenFile = File('${tempDir.path}/tokens.txt')..writeAsStringSync('$tokenHex1\n');
-    ProcessResult run() =>
-        Process.runSync('dart', ['bin/relay.dart', '--static-key-file', keyFile.path, '--token-file', tokenFile.path],
-            workingDirectory: Directory.current.path);
+    Future<({int code, String errors})> run() =>
+        refusedRelay(['--static-key-file', keyFile.path, '--token-file', tokenFile.path]);
 
     Process.runSync('chmod', ['0000', keyFile.path]);
-    var result = run();
-    expect(result.exitCode, 77);
-    expect(result.stderr, contains('cannot read static key file'));
-    expect(result.stderr, isNot(contains('#0')), reason: 'no stack trace');
+    var result = await run();
+    expect(result.code, 77);
+    expect(result.errors, contains('cannot read static key file'));
+    expect(result.errors, isNot(contains('#0')), reason: 'no stack trace');
 
     Process.runSync('chmod', ['0600', keyFile.path]);
     Process.runSync('chmod', ['0000', tokenFile.path]);
-    result = run();
-    expect(result.exitCode, 77);
-    expect(result.stderr, contains('cannot read token file'));
-    expect(result.stderr, isNot(contains('#0')), reason: 'no stack trace');
+    result = await run();
+    expect(result.code, 77);
+    expect(result.errors, contains('cannot read token file'));
+    expect(result.errors, isNot(contains('#0')), reason: 'no stack trace');
   });
 
   test('invalid static key never leaks key characters in stderr', () async {
@@ -150,38 +153,39 @@ void main() {
 
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
+    Process.runSync('chmod', ['0600', tokenFile.path]);
 
-    final result = Process.runSync(
-        'dart',
-        [
-          'bin/relay.dart',
-          '--static-key-file',
-          keyFile.path,
-          '--token-file',
-          tokenFile.path,
-        ],
-        workingDirectory: Directory.current.path);
+    final result = await refusedRelay(['--static-key-file', keyFile.path, '--token-file', tokenFile.path]);
 
-    expect(result.exitCode, 64);
-    expect(result.stderr, isNot(contains('zz')));
-    expect(result.stderr, contains('invalid static key format'));
+    expect(result.code, 64);
+    expect(result.errors, isNot(contains('zz')));
+    expect(result.errors, contains('invalid static key format'));
+  });
+
+  test('hexToBytes takes pairs of hex digits and nothing else', () {
+    expect(hexToBytes('00ff0A'), [0x00, 0xff, 0x0a]);
+    for (final bad in ['+0', '-0', '0x', 'zz', ' 0', '0', '000']) {
+      expect(() => hexToBytes(bad), throwsA(isA<FormatException>().having((e) => e.message, 'message', 'not hex')));
+    }
+  });
+
+  test('a relay with a static key that is not hex does not start', () async {
+    final relay = RelayServer(
+      credentials: RelayCredentials(staticKeyHex: '+0' * 32, tokens: {tokenHex1}),
+      stateDirectory: Directory('${tempDir.path}/state'),
+      port: 0,
+    );
+
+    await expectLater(relay.start(), throwsA(isA<FormatException>()));
   });
 
   test('unknown argument causes immediate exit with error', () async {
     final tokenFile = File('${tempDir.path}/tokens.txt');
     tokenFile.writeAsStringSync('$tokenHex1\n');
 
-    final result = Process.runSync(
-        'dart',
-        [
-          'bin/relay.dart',
-          '--bogus',
-          '--token-file',
-          tokenFile.path,
-        ],
-        workingDirectory: Directory.current.path);
+    final result = await refusedRelay(['--bogus', '--token-file', tokenFile.path]);
 
-    expect(result.exitCode, 64);
-    expect(result.stderr, contains('unknown argument'));
+    expect(result.code, 64);
+    expect(result.errors, contains('unknown argument'));
   });
 }
