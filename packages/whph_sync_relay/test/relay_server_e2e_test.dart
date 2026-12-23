@@ -192,6 +192,7 @@ void main() {
     X25519KeyPair? key,
     String? forwardedFor,
     Duration sendDelay = Duration.zero,
+    TypeMatcher<SyncMessage> answer = const TypeMatcher<HelloAck>(),
   }) async {
     final relayKey = await X25519KeyPair.fromPrivateKey(relayKeyBytes);
     final webSocket = ClientWebSocketTransport(await WebSocket.connect(
@@ -207,7 +208,7 @@ void main() {
       acceptRemoteStatic: (pub) => constantTimeEquals(pub, relayKey.publicKey),
       hello: Uint8List.fromList([...hello, ...(token ?? hex(tokenHex))]),
     );
-    expect(await channel.receive(), isA<HelloAck>());
+    expect(await channel.receive(), answer);
     return channel;
   }
 
@@ -421,14 +422,15 @@ void main() {
     expect(mostSessions, lessThanOrEqualTo(1), reason: 'upgraded clients without a token never take a member slot');
   }, timeout: const Timeout(Duration(seconds: 60)));
 
-  test('a token holder whose group already has 4 sessions gets connection-limit', () async {
+  test('a token holder whose group already has 4 sessions is told the relay is busy', () async {
     await startRelay();
     final open = [
       for (final member in ['A', 'B', 'C', 'D']) await connect(member)
     ];
 
-    await expectLater(connect('E'), throwsA(anything));
+    final refused = await connect('E', answer: isA<Busy>());
 
+    await expectLater(refused.receive(), throwsA(isA<TransportClosedException>()));
     expect(logLines, contains('refused reason=connection-limit'));
     for (final channel in open) {
       await channel.close();
@@ -838,6 +840,27 @@ void main() {
   }
 
   OriginId originOf(int byte) => OriginId(Uint8List.fromList(List.filled(16, byte)));
+
+  test('stopping the relay writes the cursors of the sessions it cuts off', () async {
+    await startRelay();
+    final origin = originOf(4);
+    final channelA = await connect('A');
+    await sendRegistryAndVector(channelA);
+    await push(channelA, origin, [1, 2, 3], node: 'A');
+    await channelA.close();
+    final channelB = await connect('B');
+    await channelB.send(OriginRegistry(const []));
+    await channelB.send(VectorExchange(vector: {}));
+    await receiveVector(channelB);
+    expect(await drainBatches(channelB), isNotEmpty);
+    int savedCursor() => GroupLog(groupDir(), relay.config).cursorOf('B', origin);
+    expect(savedCursor(), 0, reason: 'the ack is still only in memory');
+
+    await relay.stop();
+
+    expect(savedCursor(), 3, reason: 'the relay command exits as soon as stop returns');
+    await channelB.close();
+  });
 
   test('a late joiner receives the history pushed before it first connected', () async {
     await startRelay();

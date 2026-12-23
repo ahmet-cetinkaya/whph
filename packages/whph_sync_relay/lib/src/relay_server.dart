@@ -294,12 +294,13 @@ final class RelayServer {
     _sweepTimer = Timer.periodic(const Duration(hours: 6), (_) => sweepNow());
   }
 
-  /// Stops accepting, aborts every connection, writes the refusal
-  /// summaries of the current window and releases the state directory. A
-  /// handshake that fails while its connection is being aborted can still log
-  /// one refusal afterwards. The aborted sessions write their member files
-  /// after this returns, so a caller that hands the directory to another
-  /// process exits first, as the relay command does.
+  /// Stops accepting, aborts every connection, writes the cursors not yet
+  /// saved and the refusal summaries of the current window, and releases the
+  /// state directory. A handshake that fails while its connection is being
+  /// aborted can still log one refusal afterwards. The aborted sessions can
+  /// write their member files again after this returns, so a caller that
+  /// hands the directory to another process exits first, as the relay command
+  /// does.
   Future<void> stop() async {
     final listener = _listener;
     _listener = null;
@@ -308,6 +309,7 @@ final class RelayServer {
     for (final connection in [..._connections]) {
       connection.abort();
     }
+    _flushCursors();
     _refusals.flush();
     _stateLock?.closeSync();
     _stateLock = null;
@@ -323,6 +325,16 @@ final class RelayServer {
         store.sweep();
       } on Object catch (e) {
         _log('sweep-error type=${e.runtimeType}');
+      }
+    }
+  }
+
+  void _flushCursors() {
+    for (final store in _stores.values) {
+      try {
+        store.flushCursors();
+      } on Object catch (e) {
+        _log('flush-error type=${e.runtimeType}');
       }
     }
   }
@@ -554,7 +566,7 @@ final class RelayServer {
       final admitted = _admit(channel, clientHelloBytes);
       if (admitted == null) return;
       final (hello, store) = admitted;
-      if (!_tryStartSession(source, store)) return _logRefused('connection-limit');
+      if (!_tryStartSession(source, store)) return _refuseBusy(channel);
       try {
         _leavePending(connection);
         limitSocketBuffers(connection.socket, sessionSocketBufferBytes);
@@ -565,6 +577,17 @@ final class RelayServer {
       }
     } finally {
       await channel.close();
+    }
+  }
+
+  /// Tells a member that passed the token check that every slot it may use is taken, so its app tries again
+  /// later. A silent close reads as a refusal of the device itself.
+  Future<void> _refuseBusy(SecureChannel channel) async {
+    _logRefused('connection-limit');
+    try {
+      await channel.send(const Busy());
+    } on TransportClosedException {
+      // The member left first: there is nobody to tell.
     }
   }
 

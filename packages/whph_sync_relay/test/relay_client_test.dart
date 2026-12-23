@@ -50,10 +50,10 @@ final class _Relay {
       );
 
   /// Runs one client session of [device] against the relay log.
-  Future<SessionResult> sync(SyncDevice device, {RelayEndpoint? endpoint}) async {
+  Future<SessionResult> sync(SyncDevice device, {RelayEndpoint? endpoint, bool busy = false}) async {
     final (clientEnd, relayEnd) = InMemoryTransport.pair();
     Object? relayFailure;
-    final relaySide = _serve(relayEnd).catchError((Object error) async {
+    final relaySide = _serve(relayEnd, busy: busy).catchError((Object error) async {
       relayFailure = error;
       await relayEnd.close();
     });
@@ -65,7 +65,7 @@ final class _Relay {
     return result;
   }
 
-  Future<void> _serve(ISyncTransport transport) async {
+  Future<void> _serve(ISyncTransport transport, {required bool busy}) async {
     try {
       final (channel, helloBytes) = await SecureChannel.handshake(
         transport: transport,
@@ -75,6 +75,10 @@ final class _Relay {
       );
       final presented = helloBytes!.sublist(helloBytes.length - 32);
       expect(presented, token);
+      if (busy) {
+        await channel.send(const Busy());
+        return channel.close();
+      }
       final hello = SyncCodec.decode(helloBytes.sublist(0, helloBytes.length - 32)) as Hello;
       store.checkOrPin(hello.memberId, _hex(channel.remoteStatic));
       await RelaySession(channel: channel, store: store, memberId: hello.memberId).run(hello);
@@ -134,6 +138,14 @@ void main() {
 
     expect(result, isA<SessionFailed>().having((r) => r.category, 'category', SessionFailure.notAuthorized));
     expect(relay.store.registrations, isEmpty);
+  });
+
+  test('a relay with no free session slot is reported as busy, not as a refusal', () async {
+    final [a, _] = await pair(2);
+
+    final result = await relay.sync(a, busy: true);
+
+    expect(result, isA<SessionFailed>().having((r) => r.category, 'category', SessionFailure.busy));
   });
 
   test('data that reached a device by LAN is relayed on to a third device', () async {
