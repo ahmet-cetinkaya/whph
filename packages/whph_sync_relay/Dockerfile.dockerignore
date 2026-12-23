@@ -1,3 +1,6 @@
 **/build
 **/.dart_tool
 **/relay-state
+**/static.key
+**/tokens.txt
+**/*.key

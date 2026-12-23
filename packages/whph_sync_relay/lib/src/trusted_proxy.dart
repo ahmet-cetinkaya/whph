@@ -13,7 +13,8 @@ final class ProxyRange {
   ProxyRange._(this._network, this._prefixLength);
 
   /// Reads [text]. Throws [FormatException] when it is not an address or a
-  /// CIDR range.
+  /// CIDR range, or when it is a /0 range: that would let any client claim to
+  /// be a proxy and choose the address the limits count it under.
   factory ProxyRange.parse(String text) {
     final parts = text.trim().split('/');
     if (parts.length > 2) throw FormatException('not an address range: $text');
@@ -24,6 +25,7 @@ final class ProxyRange {
     if (prefixLength == null || prefixLength < 0 || prefixLength > maxPrefix) {
       throw FormatException('not an address range: $text');
     }
+    if (prefixLength == 0) throw FormatException('a /0 range holds every address, list the proxies themselves: $text');
     return ProxyRange._(address.rawAddress, prefixLength);
   }
 

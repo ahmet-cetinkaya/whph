@@ -5,14 +5,18 @@ import 'dart:typed_data';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
 
-/// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt [--static-key-file path]`
+/// Launch: `relay --port 8787 --state-dir ./relay-state --token-file tokens.txt --static-key-file key.key`
 ///
-/// `tokens.txt` holds one 256-bit hex token per line (one per sync group).
+/// `tokens.txt` holds one 256-bit hex token per line (one per sync group). The token file and the key file must be
+/// mode 0600 or stricter (exit 77 otherwise). The key comes from `--static-key-file` or, as a fallback, from the
+/// environment variable `WHPH_RELAY_STATIC_KEY`; both together stop the start (exit 64). A second relay on the
+/// same `--state-dir` exits 75.
 /// `--handshake-interval-seconds` (default 10; 0 turns handshake pacing off), `--max-connections-per-source`
 /// (default 4), `--max-accepts-per-source` (new connections per 10 s, default 8) tune the per-address limits; they
 /// count the TCP peer address, so behind a reverse proxy every device shares one address unless
-/// `--trusted-proxy 172.16.0.0/12,::1` lists the proxies (addresses or CIDR ranges, comma-separated) whose
-/// `X-Forwarded-For` header names the client. Without it the header is never read.
+/// `--trusted-proxy 172.30.0.2,::1` lists the exact addresses of the proxies (comma-separated; never a range that
+/// holds other hosts, such as a Docker network or its gateway) whose `X-Forwarded-For` header names the client.
+/// Without it the header is never read.
 /// `--max-connections` (member sessions, default 16), `--max-connections-per-group` (default 4) and
 /// `--max-pending` (connections not yet past the token check, default 64) bound the relay as a whole.
 /// `WHPH_RELAY_PORT` sets the default port, which the image's health check follows.
@@ -48,18 +52,22 @@ Future<void> main(List<String> args) async {
     return;
   }
 
-  String? staticKeyHex = parsed.staticKeyHex;
+  String? staticKeyHex;
   final staticKeyFile = parsed.staticKeyFile;
   String sourceDesc = '';
+  String keySource = '';
 
-  if (staticKeyHex != null) {
-    sourceDesc = '--static-key (test-only)';
-  } else {
-    final envKey = Platform.environment['WHPH_RELAY_STATIC_KEY'];
-    if (envKey != null && envKey.isNotEmpty) {
-      staticKeyHex = envKey.trim();
-      sourceDesc = 'WHPH_RELAY_STATIC_KEY environment variable';
+  final envKey = Platform.environment[_staticKeyEnvironmentVariable];
+  if (envKey != null && envKey.isNotEmpty) {
+    if (staticKeyFile != null) {
+      stderr
+          .writeln('static key given twice: set either $_staticKeyEnvironmentVariable or --static-key-file, not both');
+      exitCode = 64;
+      return;
     }
+    staticKeyHex = envKey.trim();
+    sourceDesc = '$_staticKeyEnvironmentVariable environment variable';
+    keySource = 'env';
   }
 
   if (staticKeyHex == null && staticKeyFile != null) {
@@ -69,24 +77,7 @@ Future<void> main(List<String> args) async {
       exitCode = 64;
       return;
     }
-    // Check 0600 permissions on POSIX - FAIL CLOSED
-    if (!Platform.isWindows) {
-      try {
-        final stat = file.statSync();
-        final mode = stat.mode & 0x1FF;
-        if ((mode & 0x038) != 0 || (mode & 0x007) != 0) {
-          stderr.writeln(
-            'security error: static key file $staticKeyFile must have 0600 permissions (current: ${mode.toRadixString(8)})',
-          );
-          exitCode = 77;
-          return;
-        }
-      } on Object catch (e) {
-        stderr.writeln('security error: failed to inspect static key file permissions: $e');
-        exitCode = 77;
-        return;
-      }
-    }
+    if (!_isOwnerOnly(file, 'static key file')) return;
     try {
       staticKeyHex = file.readAsStringSync().trim();
     } on FileSystemException catch (e) {
@@ -95,6 +86,7 @@ Future<void> main(List<String> args) async {
       return;
     }
     sourceDesc = 'static key file $staticKeyFile';
+    keySource = 'file';
   }
 
   if (staticKeyHex == null || staticKeyHex.isEmpty) {
@@ -132,6 +124,7 @@ Future<void> main(List<String> args) async {
     exitCode = 64;
     return;
   }
+  if (!_isOwnerOnly(tokenFileObj, 'token file')) return;
 
   final tokens = <String>{};
   final List<String> lines;
@@ -198,6 +191,7 @@ Future<void> main(List<String> args) async {
   }
   stdout.writeln('whph-sync-relay listening on port ${relay.boundPort}');
   stdout.writeln('state directory: ${parsed.stateDir ?? 'relay-state'}');
+  stdout.writeln('static-key source=$keySource');
   if (parsed.trustedProxies.isNotEmpty) stdout.writeln('trusted proxies: ${parsed.trustedProxies.join(', ')}');
   stdout.writeln(
     'fingerprint: ${bytesToHex(x25519Fingerprint((await X25519KeyPair.fromPrivateKey(hexToBytes(staticKeyHex))).publicKey))}',
@@ -208,7 +202,6 @@ final class _Args {
   int? port;
   String? stateDir;
   String? tokenFile;
-  String? staticKeyHex;
   String? staticKeyFile;
   bool printKey = false;
   bool healthcheck = false;
@@ -244,13 +237,6 @@ _Args _parseArgs(List<String> args) {
           return out;
         }
         out.tokenFile = args[++i];
-      case '--static-key':
-        if (i + 1 >= args.length) {
-          stderr.writeln('missing value for --static-key');
-          exitCode = 64;
-          return out;
-        }
-        out.staticKeyHex = args[++i];
       case '--static-key-file':
         if (i + 1 >= args.length) {
           stderr.writeln('missing value for --static-key-file');
@@ -300,7 +286,8 @@ _Args _parseArgs(List<String> args) {
           return out;
         }
       default:
-        stderr.writeln('unknown argument $arg');
+        // A value glued on with `=` can be a secret, such as the removed `--static-key`, so only the name is printed.
+        stderr.writeln('unknown argument ${arg.split('=').first}');
         exitCode = 64;
         return out;
     }
@@ -309,6 +296,29 @@ _Args _parseArgs(List<String> args) {
 }
 
 const int _defaultRelayPort = 8787;
+
+const String _staticKeyEnvironmentVariable = 'WHPH_RELAY_STATIC_KEY';
+
+const int _permissionBits = 0x1FF;
+const int _groupAndOtherBits = 0x3F;
+
+/// Whether only the owner can access [file] (no group or other bits, mode 0600 or stricter). When it is not, this
+/// prints the reason and sets exit code 77, so a secret that others can read stops the start. Windows has no such
+/// mode and passes.
+bool _isOwnerOnly(File file, String label) {
+  if (Platform.isWindows) return true;
+  try {
+    final mode = file.statSync().mode & _permissionBits;
+    if (mode & _groupAndOtherBits == 0) return true;
+    stderr.writeln(
+      'security error: $label ${file.path} must have 0600 permissions (current: ${mode.toRadixString(8)})',
+    );
+  } on Object catch (e) {
+    stderr.writeln('security error: failed to inspect $label permissions: $e');
+  }
+  exitCode = 77;
+  return false;
+}
 
 /// Internal software error (sysexits EX_SOFTWARE).
 const int _exitListenerLost = 70;
@@ -336,11 +346,3 @@ int? _intValue(List<String> args, int flagIndex, int min, int? max) {
 }
 
 String bytesToHex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-
-Uint8List hexToBytes(String hex) {
-  final out = BytesBuilder();
-  for (var i = 0; i < hex.length; i += 2) {
-    out.addByte(int.parse(hex.substring(i, i + 2), radix: 16));
-  }
-  return out.takeBytes();
-}

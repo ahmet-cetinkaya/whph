@@ -23,9 +23,6 @@ void main() {
   Uint8List tokenBytes() => Uint8List.fromList(
       [for (var i = 0; i < tokenHex.length; i += 2) int.parse(tokenHex.substring(i, i + 2), radix: 16)]);
 
-  Uint8List hexToBytes(String hex) =>
-      Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
-
   Future<(SecureChannel, RelaySession, Future<void>)> connectClient({
     required RelayCredentials credentials,
     required GroupLog store,
