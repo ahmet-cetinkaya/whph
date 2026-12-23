@@ -64,6 +64,19 @@ release has published one, build it yourself as below.
    from the internet use `docker-compose.proxy.yml` instead (see "Connecting through a reverse proxy").
 5. Update: pull or rebuild, then `docker compose up -d`. The volume `relay-state` keeps cursors and pins.
 
+   **Coming from a setup with the secrets in the clone?** The compose files used to read `static.key` and
+   `tokens.txt` from `packages/whph_sync_relay`; now they read the secrets directory. Do **not** run step 2: it
+   makes a new key, which changes the fingerprint and invalidates every invitation. Move your two files instead,
+   before you start the relay:
+   ```sh
+   cd packages/whph_sync_relay
+   export WHPH_RELAY_SECRETS_DIR=/etc/whph-relay     # the default
+   sudo install -d -m 0700 "$WHPH_RELAY_SECRETS_DIR"
+   sudo mv -i static.key tokens.txt "$WHPH_RELAY_SECRETS_DIR"/
+   sudo chown 10001 "$WHPH_RELAY_SECRETS_DIR"/static.key "$WHPH_RELAY_SECRETS_DIR"/tokens.txt
+   sudo chmod 0600 "$WHPH_RELAY_SECRETS_DIR"/static.key "$WHPH_RELAY_SECRETS_DIR"/tokens.txt
+   ```
+
 ## Setup (five minutes, no Docker, no TLS certificate)
 
 1. Get the binary (build once with the Dart SDK that matches the repo):
