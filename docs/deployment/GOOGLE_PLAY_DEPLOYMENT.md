@@ -122,6 +122,10 @@ rollouts:
    - **resume**: Resume a halted rollout
    - **full**: Deploy to 100% immediately
 
+**increase**, **halt** and **resume** change only the release that is already on production, and log its state
+before and after. **increase** also runs once a day on a schedule. It moves one step from 10%, 20% or 50%. A
+percentage set by hand that is not one of the steps makes the job fail and change nothing.
+
 ## Deployment Workflow
 
 ### Standard Release Process
