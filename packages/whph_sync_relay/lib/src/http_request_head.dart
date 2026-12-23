@@ -29,7 +29,7 @@ const _initialCapacity = 1024;
 final _tokenPattern = RegExp(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$");
 
 /// Why a request head was not read.
-enum RequestHeadFailure { tooLarge, timeout, malformed, closed }
+enum RequestHeadFailure { tooLarge, timeout, malformed, closed, socketError }
 
 /// The request line and header fields of one HTTP/1.1 request.
 final class RequestHead {
@@ -126,7 +126,7 @@ final class _RequestHeadReader {
     _deadline = Timer(timeout, () => _refuse(RequestHeadFailure.timeout));
     _input
       ..onData(_onData)
-      ..onError((Object _) => _refuse(RequestHeadFailure.closed))
+      ..onError((Object _) => _refuse(RequestHeadFailure.socketError))
       ..onDone(() => _refuse(RequestHeadFailure.closed));
     if (_input.isPaused) _input.resume();
     return _result.future;

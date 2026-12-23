@@ -612,6 +612,25 @@ void main() {
     expect(await health.statusLine(), 'HTTP/1.1 200 OK');
   }, skip: Platform.isLinux ? false : 'sets a Linux socket option to send a reset');
 
+  test('a socket error while the head is read is logged', () async {
+    await startRelay();
+    final socket = await Socket.connect(InternetAddress.loopbackIPv4, relay.boundPort!);
+    socket.done.ignore();
+    _resetOnClose(socket);
+    socket.add(latin1.encode('GET /sync HTTP/1.1\r\n'));
+    await socket.flush();
+    // The relay must be reading the head when the reset arrives.
+    while (relay.pendingConnections == 0) {
+      await Future<void>.delayed(_socketPollInterval);
+    }
+    socket.destroy();
+    while (relay.pendingConnections > 0) {
+      await Future<void>.delayed(_socketPollInterval);
+    }
+
+    expect(logLines, contains('refused reason=head-socket-error'));
+  }, skip: Platform.isLinux ? false : 'sets a Linux socket option to send a reset');
+
   test('socket buffers are limited to what the relay asked for', () async {
     final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(server.close);

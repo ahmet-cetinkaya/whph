@@ -399,7 +399,11 @@ final class RelayServer {
       case RequestHeadFailure.timeout:
         _logRefused('head-timeout');
         return _drop(connection, input);
+      // A peer that closes early is routine and stays silent; a failed socket is not.
       case RequestHeadFailure.closed:
+        return _drop(connection, input);
+      case RequestHeadFailure.socketError:
+        _logRefused('head-socket-error');
         return _drop(connection, input);
     }
   }
