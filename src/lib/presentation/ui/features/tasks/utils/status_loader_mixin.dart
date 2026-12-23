@@ -11,6 +11,9 @@ import 'package:whph/main.dart';
 mixin StatusLoaderMixin<T extends StatefulWidget> on State<T> {
   List<TaskStatusListItem>? statuses;
 
+  /// True until the status query has finished, whether it succeeded or failed.
+  bool isLoadingStatuses = true;
+
   @mustCallSuper
   @override
   void initState() {
@@ -25,9 +28,13 @@ mixin StatusLoaderMixin<T extends StatefulWidget> on State<T> {
         const GetListTaskStatusesQuery(),
       );
       if (mounted) {
-        setState(() => statuses = response.items);
+        setState(() {
+          statuses = response.items;
+          isLoadingStatuses = false;
+        });
       }
     } catch (e, st) {
+      if (mounted) setState(() => isLoadingStatuses = false);
       Logger.error(
         'Failed to load task statuses in $T',
         error: e,

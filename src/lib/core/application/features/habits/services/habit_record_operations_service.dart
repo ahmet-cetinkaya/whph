@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/habits/services/habit_day_state_resolver.dart';
 import 'package:whph/core/application/features/habits/services/habit_time_record_service.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_record_repository.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_time_record_repository.dart';
@@ -89,15 +90,23 @@ class HabitRecordOperationsService {
     DateTime occurredAt,
     HabitRecordStatus status,
   ) async {
-    if (status == HabitRecordStatus.complete && habit.estimatedTime != null && habit.estimatedTime! > 0) {
-      await HabitTimeRecordService.addEstimatedDurationToHabitTimeRecord(
-        repository: _habitTimeRecordRepository,
-        habitId: habitId,
-        targetDate: occurredAt,
-        deviceId: await _deviceIds.getDeviceId(),
-        estimatedDuration: (habit.estimatedTime! * 60).toInt(),
-      );
-    }
+    if (status != HabitRecordStatus.complete || (habit.estimatedTime ?? 0) <= 0) return;
+    // The estimate stands in for unlogged time only, as it does for tasks.
+    if (await _hasLoggedTimeOnDay(habitId, occurredAt)) return;
+
+    await HabitTimeRecordService.addEstimatedDurationToHabitTimeRecord(
+      repository: _habitTimeRecordRepository,
+      habitId: habitId,
+      targetDate: occurredAt,
+      deviceId: await _deviceIds.getDeviceId(),
+      estimatedDuration: (habit.estimatedTime! * 60).toInt(),
+    );
+  }
+
+  Future<bool> _hasLoggedTimeOnDay(String habitId, DateTime occurredAt) async {
+    final dayRange = HabitDayStateResolver.utcRangeFor(occurredAt);
+    final dayRecords = await _habitTimeRecordRepository.getByHabitIdAndDateRange(habitId, dayRange.start, dayRange.end);
+    return dayRecords.any((record) => !record.isEstimated && record.deletedDate == null && record.duration > 0);
   }
 
   Future<void> clearAllRecordsForDay(

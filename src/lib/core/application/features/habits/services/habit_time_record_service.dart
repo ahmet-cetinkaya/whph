@@ -1,4 +1,5 @@
 import 'package:whph/core/domain/features/habits/habit_time_record.dart';
+import 'package:whph/core/application/features/habits/services/habit_day_state_resolver.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_time_record_repository.dart';
 import 'package:whph/core/application/shared/utils/sync_identity.dart';
 
@@ -6,10 +7,7 @@ import 'package:whph/core/application/shared/utils/sync_identity.dart';
 ///
 /// Each device owns one bucket per (habit, UTC hour, isEstimated), identified
 /// by a deterministic id. Adds increment the own bucket; set-total is
-/// hour-level on the non-estimated dimension only: the own non-estimated
-/// bucket becomes `target − Σ(other devices' live non-estimated buckets)`.
-/// Estimated buckets are a separate dimension, never counted as "other" and
-/// never written by set-total.
+/// day-level and covers both dimensions (see [setTotalDurationForHabitTimeRecord]).
 class HabitTimeRecordService {
   /// Creates hour boundaries for the given date
   static (DateTime startOfHour, DateTime endOfHour) createHourBoundaries(DateTime targetDate) {
@@ -110,10 +108,12 @@ class HabitTimeRecordService {
     );
   }
 
-  /// D12 hour-level set-total on the non-estimated dimension: the own
-  /// non-estimated bucket at the hour becomes
-  /// `totalDuration − Σ(other devices' live non-estimated buckets at that
-  /// hour)`. Estimated buckets are never read or written here.
+  /// D12 day-level set-total, matching tasks: the habit's total for the local
+  /// day of [targetDate] becomes [totalDuration]. The own non-estimated bucket
+  /// at the target hour becomes `totalDuration − Σ(other devices' live
+  /// buckets of the day)`, and this device's other buckets of the day are set
+  /// to 0 (updated, not deleted). Completion estimates are part of the day
+  /// total, so a logged total replaces the estimate instead of adding to it.
   static Future<HabitTimeRecord> setTotalDurationForHabitTimeRecord({
     required IHabitTimeRecordRepository repository,
     required String habitId,
@@ -121,23 +121,30 @@ class HabitTimeRecordService {
     required String deviceId,
     required int totalDuration,
   }) async {
-    final (startOfHour, endOfHour) = createHourBoundaries(targetDate);
-    final ownId = bucketId(habitId: habitId, targetDate: targetDate, deviceId: deviceId, isEstimated: false);
+    final dayRange = HabitDayStateResolver.utcRangeFor(targetDate);
+    final ownTargetId = bucketId(habitId: habitId, targetDate: targetDate, deviceId: deviceId, isEstimated: false);
 
-    final hourRecords = await repository.getByHabitIdAndDateRange(habitId, startOfHour, endOfHour);
-    final othersTotal = hourRecords
-        .where((record) => record.id != ownId && !record.isEstimated && record.deletedDate == null)
-        .fold<int>(0, (sum, record) => sum + record.duration);
+    final dayRecords = await repository.getByHabitIdAndDateRange(habitId, dayRange.start, dayRange.end);
+    var othersTotal = 0;
+    for (final record in dayRecords) {
+      if (record.id == ownTargetId || record.deletedDate != null) continue;
+      if (!_isOwnBucket(record, deviceId)) {
+        othersTotal += record.duration;
+        continue;
+      }
+      if (record.duration != 0) await repository.update(_withDuration(record, 0));
+    }
 
-    final existing = await repository.getById(ownId);
+    final (startOfHour, _) = createHourBoundaries(targetDate);
     final record = HabitTimeRecord(
-      id: ownId,
+      id: ownTargetId,
       createdDate: startOfHour,
       habitId: habitId,
       duration: totalDuration - othersTotal,
       occurredAt: targetDate,
       isEstimated: false,
     );
+    final existing = await repository.getById(ownTargetId);
     if (existing != null && existing.deletedDate == null) {
       await repository.update(record);
     } else {
@@ -145,4 +152,22 @@ class HabitTimeRecordService {
     }
     return record;
   }
+
+  static bool _isOwnBucket(HabitTimeRecord record, String deviceId) =>
+      record.id ==
+      bucketId(
+        habitId: record.habitId,
+        targetDate: record.createdDate,
+        deviceId: deviceId,
+        isEstimated: record.isEstimated,
+      );
+
+  static HabitTimeRecord _withDuration(HabitTimeRecord record, int duration) => HabitTimeRecord(
+        id: record.id,
+        createdDate: record.createdDate,
+        habitId: record.habitId,
+        duration: duration,
+        occurredAt: record.occurredAt,
+        isEstimated: record.isEstimated,
+      );
 }

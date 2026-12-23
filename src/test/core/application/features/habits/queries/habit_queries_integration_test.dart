@@ -47,6 +47,17 @@ void main() {
       await database.close();
     });
 
+    /// `add` stamps created_date with the current time, which the database keeps
+    /// at whole-second precision: habits added around a second boundary would get
+    /// different dates and reorder the ties. Writing the intended date back keeps
+    /// the created_date tie-breaker the test means to exercise.
+    Future<void> addWithCreatedDate(Habit habit) async {
+      final createdDate = habit.createdDate;
+      await habitRepository.add(habit);
+      await (database.update(database.habitTable)..where((t) => t.id.equals(habit.id)))
+          .write(HabitTableCompanion(createdDate: Value(createdDate)));
+    }
+
     test('should sort habits locally by name case-insensitively', () async {
       final habit1 = Habit(
         id: '1',
@@ -195,7 +206,7 @@ void main() {
         Habit(id: 'custom-a', name: 'A', description: '', createdDate: createdDate, order: 'U'),
       ];
       for (final habit in habits) {
-        await habitRepository.add(habit);
+        await addWithCreatedDate(habit);
       }
 
       // When
