@@ -230,6 +230,9 @@ void main() {
         ciphertext: List.filled(64, 9),
       );
 
+  OriginManifest manifestOver(OriginId origin, int from, int to) =>
+      OriginManifest(origin: origin, fromSeq: from, toSeq: to, hashes: [Uint8List(32)], sig: Uint8List(64));
+
   Directory groupDir() => Directory('${tempDir.path}/state').listSync().whereType<Directory>().single;
 
   test('A pushes, B receives, A does not get its own data back', () async {
@@ -246,6 +249,7 @@ void main() {
       ranges: {
         origin: [SeqRange(0, 1)]
       },
+      manifests: [manifestOver(origin, 0, 1)],
       envelopes: [envelope(origin, 1, 'A')],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -796,6 +800,7 @@ void main() {
       ranges: {
         origin: [SeqRange(0, top)]
       },
+      manifests: [manifestOver(origin, seqs.first - 1, seqs.last)],
       envelopes: [for (final seq in seqs) envelope(origin, seq, node)],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 100));

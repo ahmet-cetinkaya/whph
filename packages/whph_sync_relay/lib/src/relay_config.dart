@@ -119,9 +119,10 @@ final class RelayConfig {
   /// pass this is not stored.
   final int maxManifestsCoveringSeq;
 
-  /// Most ranges in one origin's covered or lost set. A legitimate author's
-  /// covered set stays one or two ranges; every range costs time on each
-  /// change, so a batch that would pass this is refused.
+  /// Most ranges in one origin's covered or lost set, since every range costs
+  /// time on each change. An author's covered set fragments when newer versions
+  /// of its cells arrive ahead of the upload; frames that would pass this are
+  /// left for later, and a batch that passes it even so is refused.
   final int maxRangesPerSeqSet;
 
   /// Most ranges over all covered and lost sets of one group.

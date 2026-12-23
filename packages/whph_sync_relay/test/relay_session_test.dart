@@ -121,6 +121,22 @@ void main() {
           if (file.path.contains('/log/') || file.path.endsWith('/index.json')) file.path: file.readAsBytesSync(),
       };
 
+  /// A session of member A on [store] that has pushed [batches], all acked.
+  Future<SecureChannel> pushAcked(GroupLog store, List<ChangeBatchMessage> batches) async {
+    final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
+    final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
+    expect(await channel.receive(), isA<HelloAck>());
+    await channel.send(OriginRegistry(const []));
+    await channel.send(VectorExchange(vector: {}));
+    await receiveVector(channel);
+    expect(await channel.receive(), isA<ChangeBatchMessage>(), reason: 'the end marker: nothing to serve');
+    for (final batch in batches) {
+      await channel.send(batch);
+      expect(await channel.receive(), isA<BatchAck>());
+    }
+    return channel;
+  }
+
   /// Pushes [batches] in one session of [store], in [group]. Every batch but
   /// the last is acked; the last ends the session as malformed, for [reason]
   /// when one is given, and leaves the envelope files and the index as they
@@ -148,7 +164,7 @@ void main() {
     expect(logFiles(group), before);
   }
 
-  test('the batch that would make range 1025 of one origin ends the session and changes no file', () async {
+  test('scattered seqs past the range cap of one origin are not kept', () async {
     final group = Directory('${tempDir.path}/g');
     final store = GroupLog(group, const RelayConfig());
     const perBatch = 128;
@@ -158,21 +174,27 @@ void main() {
           for (var i = 0; i < perBatch; i++) envelopeFor(originOf(2), 2 * (batchId * perBatch + i) + 1, 'A'),
         ]);
 
-    await expectLastBatchRefused(store, group, [for (var id = 0; id <= batchesToCap; id++) alternateSeqs(id)]);
+    final channel = await pushAcked(store, [for (var id = 0; id < batchesToCap; id++) alternateSeqs(id)]);
+    final before = logFiles(group);
+    await channel.send(alternateSeqs(batchesToCap));
+
+    expect(await channel.receive(), isA<BatchAck>());
+    expect(logFiles(group), before);
   });
 
-  test('the batch that would pass the group range cap ends the session and changes no file', () async {
-    final group = Directory('${tempDir.path}/g');
-    final store = GroupLog(group, const RelayConfig(maxRangesPerGroup: 6));
-    // Seqs 1 and 3 are two ranges per origin, so three origins fill the cap.
+  test('a full group range cap keeps scattered seqs out and lets a new origin upload', () async {
+    final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig(maxRangesPerGroup: 3));
+    // Seqs 1 and 3 are two ranges per origin, and the first one is free, so three origins fill the cap.
     ChangeBatchMessage twoRangesEach(int batchId, List<int> originBytes) => _batchDeclaringEachSeq(batchId, [
           for (final byte in originBytes) ...[envelopeFor(originOf(byte), 1, 'A'), envelopeFor(originOf(byte), 3, 'A')],
         ]);
 
-    await expectLastBatchRefused(store, group, [
+    await pushAcked(store, [
       twoRangesEach(0, [2, 3, 4]),
       twoRangesEach(1, [5]),
     ]);
+
+    expect(store.heldSeqs(originOf(5)), [1]);
   });
 
   test('the batch that would pass the session envelope cap ends the session and changes no file', () async {

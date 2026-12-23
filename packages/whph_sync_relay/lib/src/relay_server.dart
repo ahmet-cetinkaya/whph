@@ -877,8 +877,10 @@ final class RelaySession {
       final (origin, seq) = next;
       final frame = store.readEnvelope(origin, seq);
       final envelope = frame == null ? null : _decodeMatching(frame, origin, seq);
-      if (envelope == null) {
-        store.discardUnreadable(origin, seq);
+      // An envelope without a manifest, left by a batch that was cut off before manifests were written
+      // first, would be refused and the member would move past it. Its author is asked for it again instead.
+      if (envelope == null || (envelope.node != memberId && store.manifestsCovering(origin, seq).isEmpty)) {
+        store.discardUnservable(origin, seq);
         continue;
       }
       final needed = envelope.node == memberId ? const <OriginManifest>[] : _manifestsFor(origin, seq, manifests.keys);
@@ -986,10 +988,10 @@ final class RelaySession {
     try {
       final manifests = _newManifests(batch);
       final plan = store.planBatch(frames, batch.ranges);
-      _countIngest(plan, batch.manifests, manifests);
-      store.storeBatch(plan);
+      _countIngest(frames, plan, batch.manifests, manifests);
+      final dropped = store.storeBatch(plan, manifests: manifests.map(_encodedManifest).toList());
       store.persistIndex();
-      _storeManifests(manifests);
+      if (dropped > 0) log?.call('manifests-dropped count=$dropped');
     } on ArgumentError {
       throw const MalformedMessageException('sequence outside the accepted range');
     } on OriginCapExceeded {
@@ -1004,8 +1006,9 @@ final class RelaySession {
   /// envelopes count toward the envelope cap, because a refused duplicate or
   /// refused re-push costs the relay no disk. Every new manifest counts
   /// toward the manifest cap, stored or dropped.
-  void _countIngest(BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
-    _ingestedBytes += plan.frames.fold(0, (sum, pushed) => sum + pushed.frame.length) + _manifestBytes(received);
+  void _countIngest(
+      List<PushedFrame> frames, BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
+    _ingestedBytes += frames.fold(0, (sum, pushed) => sum + pushed.frame.length) + _manifestBytes(received);
     if (_ingestedBytes > config.maxIngestBytesPerSession) {
       throw const MalformedMessageException('per-session byte cap exceeded');
     }
@@ -1036,15 +1039,10 @@ final class RelaySession {
 
   /// Stores the new manifests of a batch (see [_newManifests]). The ones the
   /// log drops are counted in one `manifests-dropped` line.
-  void _storeManifests(List<OriginManifest> manifests) {
-    var dropped = 0;
-    for (final manifest in manifests) {
-      final writer = ByteWriter();
-      manifest.writeTo(writer);
-      final outcome = store.storeManifest(manifest.origin, manifest.fromSeq, manifest.toSeq, writer.take());
-      if (outcome == ManifestOutcome.dropped) dropped++;
-    }
-    if (dropped > 0) log?.call('manifests-dropped count=$dropped');
+  static PushedManifest _encodedManifest(OriginManifest manifest) {
+    final writer = ByteWriter();
+    manifest.writeTo(writer);
+    return (origin: manifest.origin, from: manifest.fromSeq, to: manifest.toSeq, bytes: writer.take());
   }
 
   /// A manifest is kept when it covers an envelope pushed in the same batch.

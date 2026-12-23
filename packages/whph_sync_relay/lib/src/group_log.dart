@@ -363,13 +363,51 @@ final class GroupLog {
   /// refused batch leaves the log as it was. Throws [ArgumentError] for a seq
   /// outside 1..2^53-1, [OriginCapExceeded] for an origin past the cap, and
   /// [RangeCapExceeded] when the batch would grow a seq set or the group past
-  /// a range cap.
+  /// a range cap even without its scattered frames.
+  ///
+  /// An author pushes the newer version of a cell early, far above the one it
+  /// replaces, and pushes it again when its upload gets there. When keeping
+  /// those frames would pass a range cap, the plan leaves them out, so a long
+  /// history of edits never locks its author out.
   ///
   /// The batch's re-pushes of lost seqs are all stored or all refused: stored
   /// only when every envelope the batch stores fits under the byte limit
   /// together. One answer for the batch lets the trial and [storeBatch] reach
   /// the same sets, and the envelopes of a refill never cause an eviction.
   BatchPlan planBatch(List<PushedFrame> frames, Map<OriginId, List<SeqRange>> ranges) {
+    final pushedSeqs = _seqsByOrigin(frames);
+    try {
+      return _tryBatch(frames, pushedSeqs, ranges);
+    } on RangeCapExceeded {
+      return _tryBatch(_withinReach(frames, ranges), pushedSeqs, ranges);
+    }
+  }
+
+  /// The frames at or below the seq up to which the batch's [ranges] and
+  /// [frames] continue, without a gap, the vector the relay gives authors.
+  List<PushedFrame> _withinReach(List<PushedFrame> frames, Map<OriginId, List<SeqRange>> ranges) {
+    final asked = relayVector();
+    final reach = <OriginId, int>{};
+    for (final MapEntry(key: origin, value: seqs) in _seqsByOrigin(frames).entries) {
+      var end = asked[origin] ?? 0;
+      for (final range in ranges[origin] ?? const <SeqRange>[]) {
+        if (range.from <= end) end = math.max(end, range.to);
+      }
+      for (final seq in seqs..sort()) {
+        if (seq == end + 1) end = seq;
+      }
+      reach[origin] = end;
+    }
+    return [
+      for (final pushed in frames)
+        if (pushed.seq <= reach[pushed.origin]!) pushed,
+    ];
+  }
+
+  /// [planBatch] for a batch that stores [frames] and whose ranges are cut at
+  /// the highest of [pushedSeqs], the seqs the author sent.
+  BatchPlan _tryBatch(
+      List<PushedFrame> frames, Map<OriginId, List<int>> pushedSeqs, Map<OriginId, List<SeqRange>> ranges) {
     final trial = <OriginId, _OriginState>{};
     _OriginState trialStateOf(OriginId origin) => trial.putIfAbsent(origin, () {
           final current = _origins[origin];
@@ -402,27 +440,39 @@ final class GroupLog {
       }
       storedCount += refills.length;
     }
-    final seqsByOrigin = _seqsByOrigin(frames);
-    _declare(seqsByOrigin, ranges, trialStateOf);
+    _declare(pushedSeqs, ranges, trialStateOf);
     _checkRangeCaps(trial);
-    return BatchPlan._(frames, seqsByOrigin, ranges, refillsStored: refillsStored, storedCount: storedCount);
+    return BatchPlan._(frames, pushedSeqs, ranges, refillsStored: refillsStored, storedCount: storedCount);
   }
 
   /// Writes a batch that [planBatch] tried, with nothing stored in between:
-  /// its envelopes, then its declared ranges, then the evictions it needs.
+  /// its [manifests], its envelopes, its declared ranges, then the evictions
+  /// it needs. Returns how many manifests were dropped (see [storeManifest]).
+  ///
+  /// The manifests come first: every receiver refuses an envelope without one,
+  /// so a kill or a full disk must not leave that behind. A manifest whose
+  /// envelope never arrived is pruned at the next compaction.
   ///
   /// The log may pass its byte limit by one batch until the evictions run.
   /// Evicting only after the declare means the batch's declared holes are
   /// covered, so seqs the batch itself loses join one lost range instead of
   /// one range each. A held seq the batch declared superseded is not lost
   /// when it is evicted: the author said it carries nothing to sync.
-  void storeBatch(BatchPlan plan) {
+  int storeBatch(BatchPlan plan, {List<PushedManifest> manifests = const []}) {
+    final arriving = {for (final entry in _seqsByOrigin(plan.frames).entries) entry.key: entry.value.toSet()};
+    var dropped = 0;
+    for (final pushed in manifests) {
+      final outcome =
+          _addManifest(pushed.origin, pushed.from, pushed.to, pushed.bytes, arriving: arriving[pushed.origin]);
+      if (outcome == ManifestOutcome.dropped) dropped++;
+    }
     for (final pushed in plan.frames) {
       _store(pushed.origin, pushed.seq, pushed.frame, refillsAllowed: plan._refillsStored);
     }
     final declared = _declare(plan._seqsByOrigin, plan._ranges, _stateFor);
     if (declared.changed) _indexDirty = true;
     _evictOldestIfNeeded(supersededByBatch: declared.superseded);
+    return dropped;
   }
 
   static Map<OriginId, List<int>> _seqsByOrigin(List<PushedFrame> frames) {
@@ -447,9 +497,14 @@ final class GroupLog {
       _checkRangeCap(current?.covered.rangeCount ?? 0, tried.covered.rangeCount, config.maxRangesPerSeqSet);
       _checkRangeCap(current?.lost.rangeCount ?? 0, tried.lost.rangeCount, config.maxRangesPerSeqSet);
       groupAfter += tried.rangeCount - (current?.rangeCount ?? 0);
+      // The first range of a set is not fragmentation: counting it would refuse
+      // a new origin for good once others filled the group's cap.
+      groupAfter -= _startedSets(current?.covered, tried.covered) + _startedSets(current?.lost, tried.lost);
     }
     _checkRangeCap(groupBefore, groupAfter, config.maxRangesPerGroup);
   }
+
+  static int _startedSets(SeqSet? before, SeqSet after) => (before?.isEmpty ?? true) && !after.isEmpty ? 1 : 0;
 
   /// A count already above [cap] may stay there or shrink, so a group whose
   /// index loaded over a cap is not refused every batch.
@@ -495,6 +550,14 @@ final class GroupLog {
   /// without a manifest, and the author never pushes it again, so that one is
   /// always kept.
   ManifestOutcome storeManifest(OriginId origin, int from, int to, Uint8List bytes) {
+    final outcome = _addManifest(origin, from, to, bytes);
+    _evictOldestIfNeeded();
+    return outcome;
+  }
+
+  /// [storeManifest] without the eviction, for a batch whose envelopes of the
+  /// seqs [arriving] are written next.
+  ManifestOutcome _addManifest(OriginId origin, int from, int to, Uint8List bytes, {Set<int>? arriving}) {
     if (from < 0 || to <= from || to - from > SyncLimits.maxBatchChanges) {
       throw ArgumentError('invalid manifest range ($from, $to]');
     }
@@ -503,14 +566,13 @@ final class GroupLog {
     final depths = _coverDepths(state.manifests.values, from, to);
     final atOriginCap = state.manifests.length >= config.maxManifestsPerOrigin;
     if (depths.any((depth) => depth >= config.maxManifestsCoveringSeq) ||
-        (atOriginCap && !_coversBareEnvelope(state, from, depths))) {
+        (atOriginCap && !_coversBareEnvelope(state, from, depths, arriving ?? const {}))) {
       return ManifestOutcome.dropped;
     }
     final file = File('${_originDir(origin).path}/${_seqName(from)}-${_seqName(to)}$_manifestSuffix');
     _writeAtomic(file, bytes);
     state.manifests[(from, to)] = _ManifestRef(from, to, file, bytes.length);
     _chargedBytes += diskCost(bytes.length);
-    _evictOldestIfNeeded();
     return ManifestOutcome.stored;
   }
 
@@ -539,10 +601,11 @@ final class GroupLog {
   }
 
   /// Whether a seq of `(from, from + depths.length]` that no manifest covers
-  /// in [depths] has its envelope held in [state].
-  static bool _coversBareEnvelope(_OriginState state, int from, List<int> depths) {
+  /// in [depths] has its envelope held in [state] or among [arriving].
+  static bool _coversBareEnvelope(_OriginState state, int from, List<int> depths, Set<int> arriving) {
     for (var index = 0; index < depths.length; index++) {
-      if (depths[index] == 0 && state.entries.containsKey(from + 1 + index)) return true;
+      final seq = from + 1 + index;
+      if (depths[index] == 0 && (state.entries.containsKey(seq) || arriving.contains(seq))) return true;
     }
     return false;
   }
@@ -567,9 +630,9 @@ final class GroupLog {
     return entry == null ? null : _readOrNull(entry.file);
   }
 
-  /// Deletes an envelope that cannot be served and marks it lost, so authors
-  /// re-push it.
-  void discardUnreadable(OriginId origin, int seq) {
+  /// Deletes an envelope that cannot be served, because its file is unreadable
+  /// or no manifest covers it, and marks it lost, so authors re-push it.
+  void discardUnservable(OriginId origin, int seq) {
     final state = _origins[origin];
     final entry = state == null ? null : _forget(state, seq);
     if (state == null || entry == null) return;
@@ -990,7 +1053,6 @@ final class GroupLog {
 
   void _writeIndexIfDirty() {
     if (!_indexDirty) return;
-    _indexDirty = false;
     _writeAtomic(
       File('${directory.path}/$_indexFileName'),
       utf8.encode(jsonEncode({
@@ -998,6 +1060,8 @@ final class GroupLog {
           _hex(entry.key): {'covered': entry.value.covered.toJson(), 'lost': entry.value.lost.toJson()},
       })),
     );
+    // Cleared only now, so a write that throws is retried by the next one.
+    _indexDirty = false;
   }
 
   /// Builds the in-memory index from the files, once at startup, and drops
@@ -1102,6 +1166,10 @@ final class GroupLog {
 
 /// One envelope of a pushed batch and its encoded frame.
 typedef PushedFrame = ({OriginId origin, int seq, Uint8List frame});
+
+/// One manifest of a pushed batch, its declared range `(from, to]` and its
+/// encoded bytes.
+typedef PushedManifest = ({OriginId origin, int from, int to, Uint8List bytes});
 
 /// A pushed batch that [GroupLog.planBatch] tried and [GroupLog.storeBatch]
 /// writes.
