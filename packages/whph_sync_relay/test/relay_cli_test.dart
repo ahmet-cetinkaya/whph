@@ -207,6 +207,46 @@ void main() {
       expect(result.errors, isNot(contains(_staticKeyHex)));
     }, timeout: timeout);
 
+    test('a key given as the key file path is not printed', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+      final tokenFlags = flags.sublist(flags.indexOf('--token-file'));
+
+      final result = await refusedRelay(directory, ['--static-key-file', _staticKeyHex, ...tokenFlags]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('static key file not found'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, timeout: timeout);
+
+    test('a token given as the token file path is not printed', () async {
+      final directory = await tempDirectory();
+      final flags = await credentialFlags(directory);
+      final keyFlags = flags.sublist(0, flags.indexOf('--token-file'));
+
+      final result = await refusedRelay(directory, [...keyFlags, '--token-file', _tokenHex]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('token file not found'));
+      expect(result.errors, isNot(contains(_tokenHex)));
+    }, skip: skipOnWindows, timeout: timeout);
+
+    test('a bare argument is not printed', () async {
+      final result = await refusedRelay(await tempDirectory(), [_staticKeyHex]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('unknown argument'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, timeout: timeout);
+
+    test('a key given as a trusted proxy is not printed', () async {
+      final result = await refusedRelay(await tempDirectory(), ['--trusted-proxy', _staticKeyHex]);
+
+      expect(result.code, 64);
+      expect(result.errors, contains('invalid --trusted-proxy'));
+      expect(result.errors, isNot(contains(_staticKeyHex)));
+    }, timeout: timeout);
+
     test('the environment key together with a key file is refused with exit 64', () async {
       final directory = await tempDirectory();
       final flags = await credentialFlags(directory);

@@ -73,7 +73,7 @@ Future<void> main(List<String> args) async {
   if (staticKeyHex == null && staticKeyFile != null) {
     final file = File(staticKeyFile);
     if (!file.existsSync()) {
-      stderr.writeln('security error: static key file not found: $staticKeyFile');
+      stderr.writeln('security error: static key file not found: ${_withoutSecrets(staticKeyFile)}');
       exitCode = 64;
       return;
     }
@@ -120,7 +120,7 @@ Future<void> main(List<String> args) async {
   }
   final tokenFileObj = File(tokenFile);
   if (!tokenFileObj.existsSync()) {
-    stderr.writeln('token file not found: $tokenFile');
+    stderr.writeln('token file not found: ${_withoutSecrets(tokenFile)}');
     exitCode = 64;
     return;
   }
@@ -281,18 +281,31 @@ _Args _parseArgs(List<String> args) {
         try {
           out.trustedProxies = ProxyRange.parseList(args[++i]);
         } on FormatException catch (e) {
-          stderr.writeln('invalid --trusted-proxy: ${e.message}');
+          stderr.writeln('invalid --trusted-proxy: ${_withoutSecrets(e.message)}');
           exitCode = 64;
           return out;
         }
       default:
-        // A value glued on with `=` can be a secret, such as the removed `--static-key`, so only the name is printed.
-        stderr.writeln('unknown argument ${arg.split('=').first}');
+        stderr.writeln('unknown argument ${_printableArgument(arg)}');
         exitCode = 64;
         return out;
     }
   }
   return out;
+}
+
+/// Half a key or more. A shorter run can be part of a path.
+final RegExp _longHexRun = RegExp(r'[0-9a-fA-F]{32,}');
+
+/// [text] with every run of hex digits long enough to be a key or token hidden, so that a secret given in the wrong
+/// place does not reach the log.
+String _withoutSecrets(String text) => text.replaceAll(_longHexRun, '<hidden hex value>');
+
+/// What the log may show of an argument the relay does not know. A bare value, or one glued to a flag name with `=`,
+/// can be a secret, such as after the removed `--static-key`, so only a flag name is shown.
+String _printableArgument(String argument) {
+  if (!argument.startsWith('--')) return '(not printed: it does not start with --)';
+  return _withoutSecrets(argument.split('=').first);
 }
 
 const int _defaultRelayPort = 8787;
