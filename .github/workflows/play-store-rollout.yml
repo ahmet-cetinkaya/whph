@@ -60,7 +60,7 @@ jobs:
       - name: Manage Rollout
         run: |
           # Set environment variables for Fastlane
-          export GOOGLE_PLAY_SERVICE_ACCOUNT_KEY="./google-play-service-account.json"
+          export GOOGLE_PLAY_SERVICE_ACCOUNT_KEY="${{ github.workspace }}/fastlane/google-play-service-account.json"
 
           # Scheduled runs always perform the 'increase' action; manual runs
           # use the selected input.
