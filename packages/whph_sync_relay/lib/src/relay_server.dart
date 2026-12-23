@@ -1016,7 +1016,7 @@ final class RelaySession {
     try {
       final manifests = _newManifests(batch);
       final plan = store.planBatch(frames, batch.ranges, manifests: manifests.map(_encodedManifest).toList());
-      _countIngest(frames, plan, batch.manifests, manifests);
+      _countIngest(frames, plan, batch.manifests);
       final dropped = store.storeBatch(plan);
       store.persistIndex();
       if (dropped > 0) log?.call('manifests-dropped count=$dropped');
@@ -1036,10 +1036,9 @@ final class RelaySession {
   /// Counts a batch toward the session's ingest caps before anything of it
   /// is written. Every pushed envelope and manifest byte counts. Only stored
   /// envelopes count toward the envelope cap, because a refused duplicate or
-  /// refused re-push costs the relay no disk. Every new manifest counts
-  /// toward the manifest cap, stored or dropped.
-  void _countIngest(
-      List<PushedFrame> frames, BatchPlan plan, List<OriginManifest> received, List<OriginManifest> newManifests) {
+  /// refused re-push costs the relay no disk. Every manifest the plan writes
+  /// counts toward the manifest cap, stored or dropped.
+  void _countIngest(List<PushedFrame> frames, BatchPlan plan, List<OriginManifest> received) {
     _ingestedBytes += frames.fold(0, (sum, pushed) => sum + pushed.frame.length) + _manifestBytes(received);
     if (_ingestedBytes > config.maxIngestBytesPerSession) {
       throw const MalformedMessageException('per-session byte cap exceeded');
@@ -1048,17 +1047,16 @@ final class RelaySession {
     if (_ingestedEnvelopes > config.maxIngestEnvelopesPerSession) {
       throw const MalformedMessageException('per-session envelope cap exceeded');
     }
-    _ingestedManifests += newManifests.length;
+    _ingestedManifests += plan.manifestCount;
     if (_ingestedManifests > config.maxIngestManifestsPerSession) {
       throw const MalformedMessageException('per-session manifest cap exceeded');
     }
   }
 
   /// The manifests of [batch] that cover one of its envelopes and that the
-  /// log does not hold, the first of each range only. Each costs a coverage
-  /// check, so only these are counted and stored. One held here and pruned
-  /// by the batch's own eviction covers no held envelope, so skipping it
-  /// loses nothing.
+  /// log does not hold, the first of each range only. Each one written costs a
+  /// coverage check. One held here and pruned by the batch's own eviction
+  /// covers no held envelope, so skipping it loses nothing.
   List<OriginManifest> _newManifests(ChangeBatchMessage batch) {
     final byRange = <(OriginId, int, int), OriginManifest>{};
     for (final manifest in batch.manifests) {

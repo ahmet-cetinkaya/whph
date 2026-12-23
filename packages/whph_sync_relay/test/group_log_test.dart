@@ -1,6 +1,7 @@
 // ignore_for_file: implementation_imports
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:test/test.dart';
@@ -8,6 +9,15 @@ import 'package:whph_sync_core/src/model/wire_bytes.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph_sync_relay/src/seq_set.dart';
 import 'package:whph_sync_relay/whph_sync_relay.dart';
+
+/// The covered and lost pairs the index of the log in [directory] holds for the origin of [originByte].
+({List<Object?> covered, List<Object?> lost}) _setsOf(Directory directory, int originByte) {
+  final file = File('${directory.path}/index.json');
+  if (!file.existsSync()) return (covered: const [], lost: const []);
+  final index = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+  final sets = index[List.filled(16, originByte.toRadixString(16).padLeft(2, '0')).join()] as Map<String, Object?>?;
+  return (covered: sets?['covered'] as List<Object?>? ?? const [], lost: sets?['lost'] as List<Object?>? ?? const []);
+}
 
 void main() {
   late Directory tempDir;
@@ -877,6 +887,71 @@ void main() {
       log.storeBatch(contiguous);
       expect(log.hasLost(author, 1, seqs), isTrue);
     });
+
+    bool inPairs(List<Object?> pairs, int seq) =>
+        pairs.cast<List<Object?>>().any((pair) => seq >= (pair[0]! as int) && seq <= (pair[1]! as int));
+
+    test('a capped batch whose vector fell below the top declares nothing it leaves out', () {
+      final log = openLog(const RelayConfig(maxRangesPerSeqSet: 3));
+      final author = origin(1);
+      log.checkOrPin('member', 'aa');
+      pushRun(log, author, 10);
+      log.discardUnservable(author, 5);
+
+      final run = [for (var seq = 11; seq <= 20; seq++) seq];
+      log.storeBatch(log.planBatch(pushedFrames(author, [...run, 30, 40, 50]), {
+        author: [SeqRange(10, 20), SeqRange(29, 30), SeqRange(39, 40), SeqRange(49, 50)]
+      }));
+
+      expect(log.relayVector()[author], 4);
+      expect(log.topOf(author), 10, reason: '11 to 20 were not stored');
+      expect(run.where((seq) => !log.store(author, seq, frame(10))), isEmpty);
+    });
+
+    test('after a capped batch every pushed seq is held, lost, settled before or not counted as received', () {
+      final random = Random(343);
+      final author = origin(1);
+      for (var round = 0; round < 40; round++) {
+        final name = 'rule$round';
+        final log = openLog(const RelayConfig(maxRangesPerSeqSet: 3), name);
+        log.checkOrPin('member', 'aa');
+        for (var step = 0; step < 6; step++) {
+          if (random.nextBool() && log.heldSeqs(author).isNotEmpty) {
+            log.discardUnservable(author, log.heldSeqs(author)[random.nextInt(log.heldSeqs(author).length)]);
+          }
+          final start = random.nextInt(log.topOf(author) + 3);
+          final end = start + 1 + random.nextInt(5);
+          final far = {for (var i = random.nextInt(4); i > 0; i--) end + 2 + random.nextInt(20)}.toList()..sort();
+          // Some seqs of the run are superseded cells the author declares without sending.
+          final run = [
+            for (var seq = start + 1; seq <= end; seq++)
+              if (seq == end || random.nextInt(4) > 0) seq
+          ];
+          final pushed = [...run, ...far];
+          log.persistIndex();
+          final before = _setsOf(groupDir(name), 1);
+          try {
+            log.storeBatch(log.planBatch(pushedFrames(author, pushed), {
+              author: [SeqRange(start, end), for (final seq in far) SeqRange(seq - 1, seq)]
+            }));
+          } on RangeCapExceeded {
+            continue;
+          }
+          log.persistIndex();
+          final after = _setsOf(groupDir(name), 1);
+          for (final seq in pushed) {
+            final settledBefore = inPairs(before.covered, seq) && !inPairs(before.lost, seq);
+            expect(
+                log.heldSeqs(author).contains(seq) ||
+                    inPairs(after.lost, seq) ||
+                    settledBefore ||
+                    !inPairs(after.covered, seq),
+                isTrue,
+                reason: 'round $round step $step: seq $seq of $pushed counts as received and is not there');
+          }
+        }
+      }
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('a batch that evicts its own envelopes leaves their declared run as one lost range', () {
       const size = 10;

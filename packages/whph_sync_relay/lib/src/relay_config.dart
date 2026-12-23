@@ -104,8 +104,8 @@ final class RelayConfig {
   /// Most envelope and manifest bytes one session may push.
   final int maxIngestBytesPerSession;
 
-  /// Most manifests one session may offer that the log does not hold yet,
-  /// stored or dropped, since each costs a coverage check. The batch that
+  /// Most manifests one session may have the log store or drop, since each
+  /// costs a coverage check. The batch that
   /// would pass it ends the session and changes no file.
   final int maxIngestManifestsPerSession;
 

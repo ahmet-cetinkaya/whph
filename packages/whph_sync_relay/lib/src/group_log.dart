@@ -92,8 +92,8 @@ final class GroupLog {
   /// the relay asks authors for no re-push. Off again below half the cap.
   bool _capPressure = false;
 
-  /// Files of [discardUnservable] that [commitDiscards] deletes.
-  final _discarded = <File>[];
+  /// Files of [discardUnservable] that [commitDiscards] deletes, by path.
+  final _discarded = <String, File>{};
 
   /// Whether [memberId] may join: non-empty, bounded, no control characters.
   static bool isValidMemberId(String memberId) {
@@ -331,6 +331,7 @@ final class GroupLog {
     }
 
     final file = _envelopeFile(origin, seq);
+    _discarded.remove(file.path);
     _writeAtomic(file, frame);
     state.entries[seq] = _Entry(file, frame.length, ++_insertionCounter);
     _insertSorted(state.seqs, seq);
@@ -665,7 +666,7 @@ final class GroupLog {
     if (state == null || entry == null) return;
     state.lost.add(seq);
     _indexDirty = true;
-    _discarded.add(entry.file);
+    _discarded[entry.file.path] = entry.file;
   }
 
   /// Persists the lost marks of the discarded envelopes, then deletes their
@@ -673,7 +674,7 @@ final class GroupLog {
   void commitDiscards() {
     if (_discarded.isEmpty) return;
     // Taken out first: after a failed write a re-push may reuse one of these paths.
-    final files = [..._discarded];
+    final files = [..._discarded.values];
     _discarded.clear();
     _writeIndexIfDirty();
     files.forEach(_deleteFile);
@@ -1225,6 +1226,10 @@ final class BatchPlan {
   /// Envelopes the batch adds to the log: neither held nor settled, and
   /// re-pushes of lost seqs only when they fit.
   int get storedCount => _arriving.length;
+
+  /// Manifests the batch writes: all it offered, or those of its stored
+  /// frames when a range cap left frames out.
+  int get manifestCount => _manifests.length;
 }
 
 /// What [GroupLog.storeManifest] did with a manifest.
