@@ -18,6 +18,11 @@ default_platform(:android)
   platform :android do
   MIN_SCREENSHOT_FILE_SIZE_BYTES = 10_000 # 10KB
 
+  # User fractions of the staged production rollout, in the order the daily job walks them.
+  ROLLOUT_STEPS = [0.1, 0.2, 0.5, 1.0].freeze
+  # Google Play returns the fraction as a float, so a step is not compared for equality.
+  ROLLOUT_STEP_TOLERANCE = 0.001
+
   # ==============================================================================
   # Android Platform
   # ==============================================================================
@@ -237,69 +242,53 @@ default_platform(:android)
     )
   end
 
-  desc "Increase production rollout percentage (no-op if no rollout in progress)"
+  desc "Increase production rollout to the next step (no-op if no rollout in progress)"
   lane :increase_rollout do
-    # Get current rollout status
-    current_rollout = get_current_rollout_percentage
+    release = production_release('inProgress')
 
-    if current_rollout.nil?
+    if release.nil?
       UI.important("ℹ️ No in-progress production rollout found - nothing to increase. Exiting without changes.")
       next
     end
 
-    # Calculate next rollout step
-    next_rollout = calculate_next_rollout(current_rollout)
-
-    if next_rollout >= 1.0 && current_rollout >= 1.0
-      UI.important("ℹ️ Rollout already at 100% - nothing to increase. Exiting without changes.")
-      next
-    end
-
-    upload_to_play_store(
-      track: 'production',
-      json_key: ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_KEY"],
-      skip_upload_apk: true,
-      skip_upload_aab: true,
-      skip_upload_metadata: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
+    UI.message("Before: #{describe_release(release)}")
+    next_rollout = next_rollout_step(release.user_fraction.to_f)
+    write_production_release(
+      version_code: version_code_of(release),
       rollout: next_rollout.to_s,
-      release_status: 'completed',
-      changes_not_sent_for_review: true
+      release_status: next_rollout < 1.0 ? 'inProgress' : 'completed'
     )
-
-    UI.message("Rollout increased from #{current_rollout * 100}% to #{next_rollout * 100}%")
+    log_release_after_change(version_code_of(release))
   end
 
   desc "Halt production rollout"
   lane :halt_rollout do
-    upload_to_play_store(
-      track: 'production',
-      json_key: ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_KEY"],
-      skip_upload_apk: true,
-      skip_upload_aab: true,
-      skip_upload_metadata: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
-      rollout: '0.0',
-      release_status: 'halted',
-      changes_not_sent_for_review: true
+    release = production_release('inProgress')
+    UI.user_error!("No in-progress production rollout to halt. Nothing was changed.") if release.nil?
+
+    UI.message("Before: #{describe_release(release)}")
+    write_production_release(
+      version_code: version_code_of(release),
+      rollout: release.user_fraction.to_s,
+      release_status: 'halted'
     )
+    log_release_after_change(version_code_of(release))
   end
 
   desc "Resume production rollout"
   lane :resume_rollout do
-    upload_to_play_store(
-      track: 'production',
-      json_key: ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_KEY"],
-      skip_upload_apk: true,
-      skip_upload_aab: true,
-      skip_upload_metadata: true,
-      skip_upload_images: true,
-      skip_upload_screenshots: true,
-      release_status: 'completed',
-      changes_not_sent_for_review: true
+    release = production_release('halted')
+    UI.user_error!("No halted production rollout to resume. Nothing was changed.") if release.nil?
+
+    UI.message("Before: #{describe_release(release)}")
+    # supply's rollout update does not see halted releases. A promotion within the track selects by version code
+    # and sets a release with a fraction below 1 back to inProgress.
+    write_production_release(
+      track_promote_to: 'production',
+      version_code: version_code_of(release),
+      rollout: release.user_fraction.to_s
     )
+    log_release_after_change(version_code_of(release))
   end
 
   # ==============================================================================
@@ -490,16 +479,55 @@ default_platform(:android)
     end
   end
 
-  # Fetch the current production rollout fraction from Google Play.
-  # Returns nil when there is no in-progress staged rollout (either no
-  # production release at all, or the release is fully rolled out / halted).
-  private_lane :get_current_rollout_percentage do
+  # The production release with [status] ('inProgress' or 'halted'), or nil when there is none.
+  def self.production_release(status)
     with_track_releases('production') do |releases|
-      in_progress = releases.find { |r| r.status == 'inProgress' }
-      next nil unless in_progress
-
-      in_progress.user_fraction ? in_progress.user_fraction.to_f : 0.0
+      matching = releases.select { |r| r.status == status }
+      UI.user_error!("#{matching.size} production releases are #{status}. Nothing was changed.") if matching.size > 1
+      matching.first
     end
+  end
+
+  def self.version_code_of(release)
+    release.version_codes.map(&:to_i).max
+  end
+
+  def self.describe_release(release)
+    fraction = release.user_fraction ? " at #{(release.user_fraction.to_f * 100).round(2)}%" : ''
+    "version code #{version_code_of(release)}: #{release.status}#{fraction}"
+  end
+
+  # Reads the release back from Google Play, so the log shows what the store holds and not what was asked for.
+  def self.log_release_after_change(version_code)
+    release = with_track_releases('production') do |releases|
+      releases.find { |r| (r.version_codes || []).map(&:to_i).include?(version_code) }
+    end
+    UI.message("After: #{release ? describe_release(release) : "version code #{version_code} is not on production"}")
+  end
+
+  # The step after [current]. A value between or outside the steps was set by hand, so it is left alone.
+  def self.next_rollout_step(current)
+    index = ROLLOUT_STEPS.index { |step| (step - current).abs < ROLLOUT_STEP_TOLERANCE }
+    if index.nil? || index == ROLLOUT_STEPS.size - 1
+      UI.user_error!("Production rollout is at #{current}, which is not a step below 100% " \
+                     "(#{ROLLOUT_STEPS.join(', ')}). Nothing was changed: set it in Play Console.")
+    end
+    ROLLOUT_STEPS[index + 1]
+  end
+
+  # Changes a release that is already on production: no binary, listing or release notes are uploaded.
+  private_lane :write_production_release do |options|
+    upload_to_play_store({
+      track: 'production',
+      json_key: ENV["GOOGLE_PLAY_SERVICE_ACCOUNT_KEY"],
+      skip_upload_apk: true,
+      skip_upload_aab: true,
+      skip_upload_metadata: true,
+      skip_upload_changelogs: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      changes_not_sent_for_review: true
+    }.merge(options))
   end
 
   # Returns true if the given versionCode is already present in any release
@@ -508,19 +536,6 @@ default_platform(:android)
     with_track_releases(options[:track]) do |releases|
       target = options[:version_code].to_s
       releases.any? { |r| (r.version_codes || []).map(&:to_s).include?(target) }
-    end
-  end
-
-  private_lane :calculate_next_rollout do |current_rollout|
-    case current_rollout
-    when 0.1
-      0.2
-    when 0.2
-      0.5
-    when 0.5
-      1.0
-    else
-      1.0
     end
   end
 
