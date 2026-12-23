@@ -77,7 +77,7 @@ final class _Relay {
       expect(presented, token);
       if (busy) {
         await channel.send(const Busy());
-        return channel.close();
+        return await channel.close();
       }
       final hello = SyncCodec.decode(helloBytes.sublist(0, helloBytes.length - 32)) as Hello;
       store.checkOrPin(hello.memberId, _hex(channel.remoteStatic));

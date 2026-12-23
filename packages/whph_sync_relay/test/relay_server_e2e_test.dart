@@ -862,6 +862,27 @@ void main() {
     await channelB.close();
   });
 
+  test('a batch with an envelope no manifest covers is refused and stores nothing', () async {
+    await startRelay();
+    final origin = originOf(3);
+    final channel = await connect('A');
+    await sendRegistryAndVector(channel);
+    expect(await channel.receive(), isA<ChangeBatchMessage>(), reason: 'the end marker: nothing to serve');
+
+    await channel.send(ChangeBatchMessage(
+      batchId: 0,
+      ranges: {
+        origin: [SeqRange(0, 2)]
+      },
+      manifests: [manifestOver(origin, 0, 1)],
+      envelopes: [envelope(origin, 1, 'A'), envelope(origin, 2, 'A')],
+    ));
+
+    await expectLater(channel.receive(), throwsA(isA<TransportClosedException>()));
+    expect(GroupLog(groupDir(), relay.config).heldSeqs(origin), isEmpty);
+    await channel.close();
+  });
+
   test('a late joiner receives the history pushed before it first connected', () async {
     await startRelay();
     final origin = originOf(5);
@@ -941,8 +962,9 @@ void main() {
 
   test('the relay tells a lagging member which ranges it lost and never skips them', () async {
     final size = envelope(originOf(9), 1, 'A').encode().length;
+    // Room for two envelopes and the one manifest of the batch.
     await startRelay(
-        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 2 + 10, minSecondsBetweenHandshakesPerSource: 0));
+        config: RelayConfig(logBytesLimit: GroupLog.diskCost(size) * 3 + 10, minSecondsBetweenHandshakesPerSource: 0));
     final origin = originOf(9);
     await sync('slow');
     final channelA = await connect('A');
@@ -1166,6 +1188,7 @@ void main() {
       ranges: {
         origin: [SeqRange(500, 600)]
       },
+      manifests: [manifestOver(origin, 599, 600)],
       envelopes: [envelope(origin, 600, 'A')],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 100));

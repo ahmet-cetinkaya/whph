@@ -177,8 +177,9 @@ Future<void> main(List<String> args) async {
     return;
   }
   // A relay that lost its listener accepts nothing; exiting lets the container restart it.
-  unawaited(relay.listenerLost.then((_) {
+  unawaited(relay.listenerLost.then((_) async {
     stderr.writeln('relay: listener closed, exiting');
+    await relay.stop();
     exit(_exitListenerLost);
   }));
   // As PID 1 in a container the process ignores SIGTERM unless it handles it, and `docker stop` then waits

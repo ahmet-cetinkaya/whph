@@ -540,6 +540,79 @@ void main() {
       expect(storeRange(0, 4), ManifestOutcome.stored, reason: 'no seq of (0, 4] is covered twice yet');
     });
 
+    test('a frame the range cap leaves out is not declared held, so its author sends it again', () {
+      final log = openLog(const RelayConfig(maxRangesPerSeqSet: 2));
+      final author = origin(1);
+      log.storeBatch(log.planBatch(pushedFrames(author, [1, 3]), {
+        author: [SeqRange(0, 1), SeqRange(2, 3)]
+      }));
+
+      log.storeBatch(log.planBatch(pushedFrames(author, [2, 4, 6, 8]), {
+        author: [SeqRange(1, 2), SeqRange(3, 4), SeqRange(5, 6), SeqRange(7, 8)]
+      }));
+
+      expect(log.heldSeqs(author), [1, 2, 3]);
+      expect(log.topOf(author), 3, reason: 'seq 4 was not stored');
+      expect(log.store(author, 4, frame(10)), isTrue);
+    });
+
+    test('a re-push that fits only without its manifest is planned as refused', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 3 * GroupLog.diskBlockBytes));
+      final author = origin(1);
+      for (var seq = 1; seq <= 3; seq++) {
+        log.store(author, seq, frame(10));
+      }
+      log.discardUnservable(author, 2);
+
+      final plan = log.planBatch(pushedFrames(author, [2]), {
+        author: [SeqRange(1, 2)]
+      }, manifests: [
+        (origin: author, from: 1, to: 2, bytes: bytes(manifest(author, 1, 2)))
+      ]);
+      log.storeBatch(plan);
+
+      expect(plan.storedCount, log.heldSeqs(author).contains(2) ? 1 : 0, reason: 'all stored or all refused');
+    });
+
+    test('a re-push the full log refuses stops the relay asking for it', () {
+      final log = openLog(const RelayConfig(logBytesLimit: 4 * GroupLog.diskBlockBytes));
+      final author = origin(1);
+      log.checkOrPin('member', 'aa');
+      log.store(author, 1, frame(10));
+      log.discardUnservable(author, 1);
+      for (var seq = 1; seq <= 4; seq++) {
+        log.store(origin(2), seq, frame(10));
+      }
+      expect(log.relayVector()[author], 0, reason: 'the lost seq is asked for');
+
+      log.planBatch(pushedFrames(author, [1]), const {});
+
+      expect(log.relayVector()[author], 1);
+    });
+
+    test('a manifest of an envelope already delivered does not pass the manifest cap', () {
+      final log = openLog(const RelayConfig(maxManifestsPerOrigin: 1));
+      final author = origin(1);
+      log.storeManifest(author, 0, 1, bytes(manifest(author, 0, 1)));
+      log.declareCoverage(author, 0, 5);
+
+      final dropped = log.storeBatch(log.planBatch(pushedFrames(author, [2]), const {},
+          manifests: [(origin: author, from: 1, to: 2, bytes: bytes(manifest(author, 1, 2)))]));
+
+      expect(dropped, 1);
+    });
+
+    test('a manifest over the cover cap is kept when a held envelope has no other cover', () {
+      final log = openLog(const RelayConfig(maxManifestsCoveringSeq: 2));
+      final author = origin(1);
+      pushRun(log, author, 3);
+      ManifestOutcome storeRange(int from, int to) =>
+          log.storeManifest(author, from, to, bytes(manifest(author, from, to)));
+      expect([storeRange(0, 1), storeRange(0, 2)], everyElement(ManifestOutcome.stored));
+
+      expect(storeRange(0, 3), ManifestOutcome.stored, reason: 'without it receivers refuse seq 3');
+    });
+
     test('the manifest caps default to 4 096 per session and per origin, and 4 per seq', () {
       const defaults = RelayConfig();
       expect((defaults.maxIngestManifestsPerSession, defaults.maxManifestsPerOrigin, defaults.maxManifestsCoveringSeq),

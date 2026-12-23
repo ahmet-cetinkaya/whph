@@ -566,7 +566,7 @@ final class RelayServer {
       final admitted = _admit(channel, clientHelloBytes);
       if (admitted == null) return;
       final (hello, store) = admitted;
-      if (!_tryStartSession(source, store)) return _refuseBusy(channel);
+      if (!_tryStartSession(source, store)) return await _refuseBusy(channel);
       try {
         _leavePending(connection);
         limitSocketBuffers(connection.socket, sessionSocketBufferBytes);
@@ -925,6 +925,7 @@ final class RelaySession {
         manifests[(origin, m.fromSeq, m.toSeq)] = m;
       }
     }
+    store.commitDiscards();
     if (items.isEmpty) return null;
     if (envelopes.isEmpty) return _InFlightBatch(-1, items, null);
     final id = _nextBatchId++;
@@ -1008,11 +1009,15 @@ final class RelaySession {
       for (final envelope in batch.envelopes)
         (origin: envelope.origin, seq: envelope.originSeq, frame: envelope.encode()),
     ];
+    // Receivers refuse an envelope without a manifest, and every client sends one with it.
+    if (!batch.envelopes.every((envelope) => _isCovered(batch, envelope))) {
+      throw const MalformedMessageException('envelope without a manifest');
+    }
     try {
       final manifests = _newManifests(batch);
-      final plan = store.planBatch(frames, batch.ranges);
+      final plan = store.planBatch(frames, batch.ranges, manifests: manifests.map(_encodedManifest).toList());
       _countIngest(frames, plan, batch.manifests, manifests);
-      final dropped = store.storeBatch(plan, manifests: manifests.map(_encodedManifest).toList());
+      final dropped = store.storeBatch(plan);
       store.persistIndex();
       if (dropped > 0) log?.call('manifests-dropped count=$dropped');
     } on ArgumentError {
@@ -1023,6 +1028,10 @@ final class RelaySession {
       throw const MalformedMessageException('range cap exceeded');
     }
   }
+
+  bool _isCovered(ChangeBatchMessage batch, ChangeEnvelope envelope) =>
+      batch.manifests.any((m) => m.origin == envelope.origin && m.coversSeq(envelope.originSeq)) ||
+      store.manifestsCovering(envelope.origin, envelope.originSeq).isNotEmpty;
 
   /// Counts a batch toward the session's ingest caps before anything of it
   /// is written. Every pushed envelope and manifest byte counts. Only stored
@@ -1060,8 +1069,6 @@ final class RelaySession {
     return byRange.values.toList();
   }
 
-  /// Stores the new manifests of a batch (see [_newManifests]). The ones the
-  /// log drops are counted in one `manifests-dropped` line.
   static PushedManifest _encodedManifest(OriginManifest manifest) {
     final writer = ByteWriter();
     manifest.writeTo(writer);

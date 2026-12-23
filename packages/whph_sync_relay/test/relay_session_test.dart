@@ -85,6 +85,20 @@ void main() {
         ciphertext: List.filled(ciphertextBytes, 9),
       );
 
+  void storeCovers(GroupLog store, OriginId origin, int seq, int covers) {
+    for (var from = seq - covers; from < seq; from++) {
+      final writer = ByteWriter();
+      _manifest(origin, from, seq).writeTo(writer);
+      expect(store.storeManifest(origin, from, seq, writer.take()), ManifestOutcome.stored);
+    }
+  }
+
+  /// Stores [envelope] with its cover, as a pushed batch leaves it.
+  void storeCovered(GroupLog store, ChangeEnvelope envelope) {
+    store.store(envelope.origin, envelope.originSeq, envelope.encode());
+    storeCovers(store, envelope.origin, envelope.originSeq, 1);
+  }
+
   test('the relay acks every pushed batch and sends one empty end marker when it is done', () async {
     final credentials = RelayCredentials(staticKeyHex: bytesToHex(await _staticKey()), tokens: {tokenHex});
     final store = GroupLog(Directory('${tempDir.path}/g'), const RelayConfig());
@@ -103,6 +117,7 @@ void main() {
       ranges: {
         origin: [SeqRange(0, 1)]
       },
+      manifests: _coversOf([envelopeFor(origin, 1, 'A')]),
       envelopes: [envelopeFor(origin, 1, 'A')],
     ));
     expect(await channel.receive(), isA<BatchAck>().having((a) => a.batchId, 'batchId', 0));
@@ -288,10 +303,10 @@ void main() {
     // only after the member acknowledged the first batch.
     const count = SyncLimits.maxBatchChanges + 1;
     for (var seq = 1; seq <= count; seq++) {
-      store.store(first, seq, envelopeFor(first, seq, 'B').encode());
+      storeCovered(store, envelopeFor(first, seq, 'B'));
     }
     store.declareCoverage(first, 0, count, present: [for (var seq = 1; seq <= count; seq++) seq]);
-    store.store(second, 1, envelopeFor(second, 1, 'C').encode());
+    storeCovered(store, envelopeFor(second, 1, 'C'));
     store.declareCoverage(second, 0, 1, present: [1]);
 
     final (channel, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'A');
@@ -308,6 +323,7 @@ void main() {
       ranges: {
         second: [SeqRange(1, 2)]
       },
+      manifests: _coversOf([envelopeFor(second, 2, 'C')]),
       envelopes: [envelopeFor(second, 2, 'C')],
     ));
     expect(await channel.receive(), isA<BatchAck>());
@@ -438,6 +454,7 @@ void main() {
       ranges: {
         origin: [SeqRange(0, 2)]
       },
+      manifests: _coversOf([envelopeFor(origin, 1, 'A'), envelopeFor(origin, 2, 'A')]),
       envelopes: [envelopeFor(origin, 1, 'A'), envelopeFor(origin, 2, 'A')],
     ));
     await channel.send(ChangeBatchMessage(
@@ -514,6 +531,7 @@ void main() {
       ranges: {
         origin: [SeqRange(0, 1)]
       },
+      manifests: _coversOf([envelopeFor(origin, 1, 'C')]),
       envelopes: [envelopeFor(origin, 1, 'C')],
     ));
     await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -539,7 +557,7 @@ void main() {
         nonce: List.filled(24, 1),
         ciphertext: List.filled(SyncLimits.maxValueBytes, 9),
       );
-      store.store(origin, seq, big.encode());
+      storeCovered(store, big);
     }
     store.declareCoverage(origin, 0, 5, present: [1, 2, 3, 4, 5]);
     final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
@@ -557,14 +575,6 @@ void main() {
     }
     expect(batches, greaterThan(1));
   });
-
-  void storeCovers(GroupLog store, OriginId origin, int seq, int covers) {
-    for (var from = seq - covers; from < seq; from++) {
-      final writer = ByteWriter();
-      _manifest(origin, from, seq).writeTo(writer);
-      expect(store.storeManifest(origin, from, seq, writer.take()), ManifestOutcome.stored);
-    }
-  }
 
   Future<List<ChangeBatchMessage>> pullAll(SecureChannel channel, int envelopeCount) async {
     expect(await channel.receive(), isA<HelloAck>());
@@ -677,7 +687,7 @@ void main() {
     store.checkOrPin('B', 'bb');
     final origin = OriginId(Uint8List.fromList(List.filled(16, 8)));
     store.store(origin, 1, Uint8List.fromList([1, 2, 3]));
-    store.store(origin, 2, envelopeFor(origin, 2, 'A').encode());
+    storeCovered(store, envelopeFor(origin, 2, 'A'));
     store.declareCoverage(origin, 0, 2, present: [1, 2]);
     final (channelB, _, _) = await connectClient(credentials: credentials, store: store, memberId: 'B');
     expect(await channelB.receive(), isA<HelloAck>());
@@ -715,8 +725,12 @@ ChangeBatchMessage _batchDeclaringEachSeq(int batchId, List<ChangeEnvelope> enve
   for (final envelope in envelopes) {
     ranges.putIfAbsent(envelope.origin, () => []).add(SeqRange(envelope.originSeq - 1, envelope.originSeq));
   }
-  return ChangeBatchMessage(batchId: batchId, ranges: ranges, envelopes: envelopes);
+  return ChangeBatchMessage(batchId: batchId, ranges: ranges, manifests: _coversOf(envelopes), envelopes: envelopes);
 }
+
+/// One manifest per envelope, as a client sends every envelope with its cover.
+List<OriginManifest> _coversOf(List<ChangeEnvelope> envelopes) =>
+    [for (final e in envelopes) _manifest(e.origin, e.originSeq - 1, e.originSeq)];
 
 Future<Uint8List> _staticKey() async =>
     (await X25519KeyPair.fromPrivateKey(Uint8List.fromList(List.filled(32, 3)))).exportPrivateKey();
