@@ -81,21 +81,36 @@ jobs:
     name: Sync Relay Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: packages/whph_sync_relay
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # The Dart version of the relay's build image, so the tests run on the toolchain the binary is built with.
+      - name: Read the Dart version of the build image
+        id: dart_version
+        run: |
+          version=$(sed -n 's/^FROM dart:\([0-9.]*\)@.*/\1/p' Dockerfile)
+          if [ -z "$version" ]; then
+            echo "::error::Dockerfile has no FROM dart:<version>@<digest> line."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Setup Dart
-        uses: dart-lang/setup-dart@v1
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
-          sdk: stable
+          sdk: ${{ steps.dart_version.outputs.version }}
 
       - name: Install dependencies
-        run: dart pub get
+        run: dart pub get --enforce-lockfile
 
       - name: Analyze
         run: dart analyze

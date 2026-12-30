@@ -79,6 +79,9 @@ void main() {
       ranges: {
         origin: [SeqRange(0, 1)]
       },
+      manifests: [
+        OriginManifest(origin: origin, fromSeq: 0, toSeq: 1, hashes: [Uint8List(32)], sig: Uint8List(64))
+      ],
       envelopes: [envelope(origin, 1, '$member-$runId')],
     ));
     // The relay may serve other members' pending batches first; answer them until it confirms ours.

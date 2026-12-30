@@ -42,6 +42,27 @@ void main() {
   });
 
   for (final (name, text) in [
+    ('a token with a sign in a pair', 'whph-relay://relay.example:8787/${'+0' * 32}#$_fingerprint'),
+    ('a token with a minus sign in a pair', 'whph-relay://relay.example:8787/${'-0' * 32}#$_fingerprint'),
+    ('a fingerprint with a sign in a pair', 'whph-relay://relay.example:8787/$_token#${'+0' * 32}'),
+    ('a TLS fingerprint with a minus sign in a pair', 'whph-relays://relay.example/$_token#${'-0' * 32}'),
+  ]) {
+    test('$name is rejected as not hex', () {
+      expect(
+        () => SyncRelayInvitation.parse(text),
+        throwsA(isA<FormatException>().having((e) => e.message, 'message', 'not hex')),
+      );
+    });
+  }
+
+  test('an invitation with uppercase hex digits still parses', () {
+    final relay = SyncRelayInvitation.parse('whph-relay://relay.example:8787/${'AB' * 32}#${'CD' * 32}');
+
+    expect(relay.token, List.filled(32, 0xab));
+    expect(relay.fingerprint, List.filled(32, 0xcd));
+  });
+
+  for (final (name, text) in [
     ('another scheme', 'https://relay.example:8787/$_token#$_fingerprint'),
     ('a wss address', 'wss://relay.example/$_token#$_fingerprint'),
     ('no port', 'whph-relay://relay.example/$_token#$_fingerprint'),

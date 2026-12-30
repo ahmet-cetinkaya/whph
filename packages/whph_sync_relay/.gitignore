@@ -1,0 +1,5 @@
+# Secrets and state that belong outside the clone (see README: Secrets).
+static.key
+tokens.txt
+*.key
+relay-state/

@@ -144,7 +144,7 @@ void main() {
 
     expect(outcome.result, isA<SessionFailed>().having((r) => r.category, 'category', SessionFailure.notAuthorized));
     expect(outcome.category, SyncResultCategory.needsRepairing);
-    expect(_filesUnder(relayState), isEmpty, reason: 'nothing of this session reached the relay');
+    expect(_groupFilesUnder(relayState), isEmpty, reason: 'nothing of this session reached the relay');
   });
 
   test('a relay session never carries the epoch keys to the relay', () async {
@@ -155,7 +155,7 @@ void main() {
 
     final keys = (await a.security.keyStore.readKeyFile())!.snapshot.epochKeys.values;
     expect(keys, isNotEmpty);
-    final stored = [for (final file in _filesUnder(relayState)) file.readAsBytesSync()];
+    final stored = [for (final file in _groupFilesUnder(relayState)) file.readAsBytesSync()];
     expect(stored, isNotEmpty, reason: 'the relay stored the batch');
     for (final key in keys) {
       for (final bytes in stored) {
@@ -262,9 +262,11 @@ class _GapRelay implements ISyncRelayClient {
       SessionComplete(SessionStats()..relayLost = lost, relay.peerId);
 }
 
-List<File> _filesUnder(Directory directory) => [
-      for (final entity in directory.listSync(recursive: true))
-        if (entity is File) entity,
+/// The files of every group under the relay's [stateDirectory]. The relay's lock file at the root holds no group data.
+List<File> _groupFilesUnder(Directory stateDirectory) => [
+      for (final group in stateDirectory.listSync().whereType<Directory>())
+        for (final entity in group.listSync(recursive: true))
+          if (entity is File) entity,
     ];
 
 bool _contains(Uint8List haystack, Iterable<int> needle) {

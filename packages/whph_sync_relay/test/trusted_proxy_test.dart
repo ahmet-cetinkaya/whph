@@ -35,8 +35,17 @@ void main() {
       expect(ProxyRange.parse('10.0.0.0/8').contains(_ip('::ffff:10.1.2.3')), isTrue);
     });
 
-    test('a /0 range holds every address of its family', () {
-      expect(ProxyRange.parse('0.0.0.0/0').contains(_ip('203.0.113.9')), isTrue);
+    for (final text in ['0.0.0.0/0', '::/0', '10.0.0.0/0']) {
+      test('$text is refused, because it would trust every client as a proxy', () {
+        expect(
+          () => ProxyRange.parse(text),
+          throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('every address'))),
+        );
+      });
+    }
+
+    test('a range that is wide but not /0 still parses', () {
+      expect(ProxyRange.parse('0.0.0.0/1').contains(_ip('1.2.3.4')), isTrue);
     });
 
     test('a list is comma-separated and ignores blanks', () {

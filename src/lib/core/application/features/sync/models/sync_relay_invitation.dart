@@ -7,6 +7,7 @@ const String _tlsInvitationScheme = 'whph-relays';
 const int _defaultTlsPort = 443;
 const int _hexCharsPerByte = 2;
 const int _hexRadix = 16;
+final RegExp _hexDigitsOnly = RegExp(r'^[0-9a-fA-F]*$');
 
 /// The text a relay operator shares: `whph-relay://<host>:<port>/<token-hex>#<fingerprint-hex>` for a relay reached
 /// directly over `ws`, or `whph-relays://<host>[:<port>]/<token-hex>#<fingerprint-hex>` for a relay behind a
@@ -35,6 +36,8 @@ class SyncRelayInvitation {
 
   static Uint8List _bytesOfHex(String hex, int length) {
     if (hex.length != length * _hexCharsPerByte) throw const FormatException('wrong length');
+    // int.parse alone takes a sign, so a pair such as "+0" would pass as a zero byte.
+    if (!_hexDigitsOnly.hasMatch(hex)) throw const FormatException('not hex');
     return Uint8List.fromList([
       for (var i = 0; i < hex.length; i += _hexCharsPerByte)
         int.parse(hex.substring(i, i + _hexCharsPerByte), radix: _hexRadix),

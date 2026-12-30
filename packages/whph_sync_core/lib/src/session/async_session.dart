@@ -297,6 +297,7 @@ final class AsyncSyncSession {
     } on TransportClosedException {
       throw const SessionAbort(SessionFailure.refusedByPeer);
     }
+    if (answer is Busy) throw const SessionAbort(SessionFailure.busy);
     switch (evaluateHelloAnswer(local: hello, answer: answer)) {
       case Incompatible(:final mustUpdate):
         await channel.close();

@@ -18,13 +18,19 @@ const _tokenByte = 9;
 String _hex(List<int> bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 
 final class _Relay {
-  _Relay(Directory directory) : store = GroupLog(directory, const RelayConfig());
+  _Relay(this.directory, RelayConfig config) : store = GroupLog(directory, config);
 
+  final Directory directory;
   final GroupLog store;
   final Uint8List token = Uint8List.fromList(List.filled(32, _tokenByte));
   late final X25519KeyPair key;
 
-  static Future<_Relay> open(Directory directory) async => _Relay(directory).._init(await _key());
+  static Future<_Relay> open(Directory directory, [RelayConfig config = const RelayConfig()]) async =>
+      _Relay(directory, config).._init(await _key());
+
+  /// The files of the log whose path ends in [suffix].
+  List<File> logFiles(String suffix) =>
+      directory.listSync(recursive: true).whereType<File>().where((file) => file.path.endsWith(suffix)).toList();
 
   static Future<X25519KeyPair> _key() => X25519KeyPair.fromPrivateKey(Uint8List.fromList(List.filled(32, 3)));
 
@@ -44,17 +50,22 @@ final class _Relay {
       );
 
   /// Runs one client session of [device] against the relay log.
-  Future<SessionResult> sync(SyncDevice device, {RelayEndpoint? endpoint}) async {
+  Future<SessionResult> sync(SyncDevice device, {RelayEndpoint? endpoint, bool busy = false}) async {
     final (clientEnd, relayEnd) = InMemoryTransport.pair();
-    final relaySide = _serve(relayEnd);
+    Object? relayFailure;
+    final relaySide = _serve(relayEnd, busy: busy).catchError((Object error) async {
+      relayFailure = error;
+      await relayEnd.close();
+    });
     final result = await InMemoryAsyncSessionDevice(device)
         .initiateRelay(clientEnd, endpoint ?? this.endpoint())
         .whenComplete(clientEnd.close);
     await relaySide;
+    if (relayFailure != null) throw relayFailure!;
     return result;
   }
 
-  Future<void> _serve(ISyncTransport transport) async {
+  Future<void> _serve(ISyncTransport transport, {required bool busy}) async {
     try {
       final (channel, helloBytes) = await SecureChannel.handshake(
         transport: transport,
@@ -64,6 +75,10 @@ final class _Relay {
       );
       final presented = helloBytes!.sublist(helloBytes.length - 32);
       expect(presented, token);
+      if (busy) {
+        await channel.send(const Busy());
+        return await channel.close();
+      }
       final hello = SyncCodec.decode(helloBytes.sublist(0, helloBytes.length - 32)) as Hello;
       store.checkOrPin(hello.memberId, _hex(channel.remoteStatic));
       await RelaySession(channel: channel, store: store, memberId: hello.memberId).run(hello);
@@ -125,6 +140,14 @@ void main() {
     expect(relay.store.registrations, isEmpty);
   });
 
+  test('a relay with no free session slot is reported as busy, not as a refusal', () async {
+    final [a, _] = await pair(2);
+
+    final result = await relay.sync(a, busy: true);
+
+    expect(result, isA<SessionFailed>().having((r) => r.category, 'category', SessionFailure.busy));
+  });
+
   test('data that reached a device by LAN is relayed on to a third device', () async {
     final [a, b, c] = await pair(3);
     createRow(a, 'r1', 'one');
@@ -155,6 +178,86 @@ void main() {
 
     expect(sessions, greaterThan(1), reason: 'one session could not carry it all');
     expect(await relay.sync(b), isComplete);
+    expect(content(b.store), content(a.store));
+  });
+
+  /// Edits each of [rows] once, with an unrelated new row between two edits, so the newest version of each title
+  /// lies far above the version it replaces and no two of them are neighbours.
+  void editEveryTitle(SyncDevice device, int rows) {
+    for (var i = 0; i < rows; i++) {
+      device.write(cellKey('r$i', 'title'), 'edited $i');
+      createRow(device, 'other$i', 'unrelated $i');
+    }
+  }
+
+  /// Syncs [device] until the relay holds everything it wrote, in at most [limit] sessions.
+  Future<void> syncUntilUploaded(SyncDevice device, {int limit = 10}) async {
+    for (var session = 0; session < limit; session++) {
+      expect(await relay.sync(device), isComplete, reason: 'session ${session + 1}');
+      if (relay.store.topOf(device.store.localOrigin) == device.store.nextSeq - 1) return;
+    }
+    fail('the relay still lacks changes after $limit sessions');
+  }
+
+  test('an author whose newer versions lie scattered above the older ones is not locked out by the range cap',
+      () async {
+    relay = await _Relay.open(Directory('${tempDir.path}/capped'), const RelayConfig(maxRangesPerSeqSet: 8));
+    final [a, b] = await pair(2, config: testConfig(maxBatchChanges: 10));
+    for (var i = 0; i < 60; i++) {
+      createRow(a, 'r$i', 'title $i');
+    }
+    editEveryTitle(a, 60);
+
+    await syncUntilUploaded(a);
+    expect(await relay.sync(b), isComplete);
+
+    expect(content(b.store), content(a.store));
+  });
+
+  for (final (part, cutOff) in [('manifest', '.mf'), ('envelope', '2.env'), ('index', 'index.json')]) {
+    test('a batch cut off by a failed $part write leaves nothing that stays broken', () async {
+      final [a, b] = await pair(2);
+      createRow(a, 'r1', 'one');
+      createRow(a, 'r2', 'two');
+      // The names of the files this upload writes, learned from another relay.
+      final probe = await _Relay.open(Directory('${tempDir.path}/probe'));
+      expect(await probe.sync(a), isComplete);
+      // A directory in the place of a temporary file makes that write fail, as a full disk would.
+      final blockers = [
+        for (final file in probe.logFiles(cutOff))
+          Directory('${file.path.replaceFirst(probe.directory.path, relay.directory.path)}.tmp')
+            ..createSync(recursive: true),
+      ];
+      expect(blockers, isNotEmpty);
+      await expectLater(relay.sync(a), throwsA(isA<FileSystemException>()));
+      for (final blocker in blockers) {
+        blocker.deleteSync();
+      }
+      relay = await _Relay.open(relay.directory);
+
+      expect(await relay.sync(b), isComplete);
+      await syncUntilUploaded(a);
+      expect(await relay.sync(b), isComplete);
+
+      expect(content(b.store), content(a.store));
+    });
+  }
+
+  test('envelopes stored without a manifest are asked from the author again after a restart', () async {
+    final [a, b] = await pair(2);
+    expect(await relay.sync(b), isComplete);
+    createRow(a, 'r1', 'one');
+    createRow(a, 'r2', 'two');
+    expect(await relay.sync(a), isComplete);
+    for (final manifest in relay.logFiles('.mf')) {
+      manifest.deleteSync();
+    }
+    relay = await _Relay.open(relay.directory);
+
+    expect(await relay.sync(b), isComplete, reason: 'nothing it has to refuse');
+    await syncUntilUploaded(a);
+    expect(await relay.sync(b), isComplete);
+
     expect(content(b.store), content(a.store));
   });
 
