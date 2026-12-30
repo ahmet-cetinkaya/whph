@@ -1,7 +1,7 @@
 # Multi-stage Dockerfile for whph-sync-relay
 # Pinned by version and digest so a rebuild cannot change the toolchain silently. Dependabot proposes updates to
 # both image pins. The relay tests in CI read the Dart version from this line, so keep the dart:<version>@ form.
-FROM dart:3.14.2@sha256:5785392039a40391f13e9c437676e9801b2457e9345d62d262e00b4ac6c4b591 AS build
+FROM dart:3.14.5@sha256:c2fab5fa611722bc911f4efb2f9d10d2460cd9ce78c47d3a84039833ddd258ef AS build
 
 WORKDIR /app
 
