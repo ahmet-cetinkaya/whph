@@ -16,6 +16,7 @@ object Constants {
     const val BOOT_COMPLETED = "$PACKAGE_NAME/boot_completed"
     const val WORK_MANAGER = "$PACKAGE_NAME/work_manager"
     const val SHARE = "$PACKAGE_NAME/share"
+    const val BACKGROUND_SYNC = "$PACKAGE_NAME/background_sync"
   }
 
   // WorkManager; the name only exists to cancel the job older installs enqueued
@@ -32,6 +33,10 @@ object Constants {
     // Habit Reminders
     const val HABIT_CHANNEL_ID = "whph_habit_reminders"
     const val HABIT_CHANNEL_NAME = "Habit Reminders"
+
+    // Background sync
+    const val SYNC_CHANNEL_ID = "whph_background_sync"
+    const val SYNC_CHANNEL_NAME = "Background Sync"
   }
 
   // Intent Actions

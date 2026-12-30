@@ -6,9 +6,13 @@
   <cloud-backup>
     <exclude domain="file" path="whph/sync_keys.json" />
     <exclude domain="file" path="debug_whph/sync_keys.json" />
+    <!-- Server mode is a choice of one device. -->
+    <exclude domain="sharedpref" path="sync_background.xml" />
   </cloud-backup>
   <device-transfer>
     <exclude domain="file" path="whph/sync_keys.json" />
     <exclude domain="file" path="debug_whph/sync_keys.json" />
+    <!-- Server mode is a choice of one device. -->
+    <exclude domain="sharedpref" path="sync_background.xml" />
   </device-transfer>
 </data-extraction-rules>

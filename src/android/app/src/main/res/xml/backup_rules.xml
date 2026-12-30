@@ -3,4 +3,6 @@
 <full-backup-content>
   <exclude domain="file" path="whph/sync_keys.json" />
   <exclude domain="file" path="debug_whph/sync_keys.json" />
+  <!-- Server mode is a choice of one device. -->
+  <exclude domain="sharedpref" path="sync_background.xml" />
 </full-backup-content>
