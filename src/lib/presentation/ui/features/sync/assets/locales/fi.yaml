@@ -107,6 +107,7 @@ sync:
     stop_menu: Pysäytä palvelin
     mode_title: Palvelintila
     mode_inactive: Palvelin ei aktiivinen
+    per_device: "Palvelintila asetetaan nyt laitekohtaisesti. Ota se käyttöön tästä, jos haluat."
   manual:
     connection: Manuaalinen yhteys
     ip_address: IP-osoite

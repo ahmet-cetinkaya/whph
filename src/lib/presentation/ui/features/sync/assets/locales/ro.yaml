@@ -123,6 +123,7 @@ sync:
     error: Eroare
     mode_title: Mod server
     mode_inactive: Server inactiv
+    per_device: "Modul server se setează acum pentru fiecare dispozitiv. Activați-l aici dacă îl doriți."
   manual:
     connection: Conexiune manuală
     ip_address: Adresă IP

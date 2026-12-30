@@ -1,77 +1,56 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:mediatr/mediatr.dart';
-import 'package:whph/core/application/features/settings/commands/save_setting_command.dart';
-import 'package:whph/core/application/features/settings/services/abstraction/i_setting_repository.dart';
-import 'package:whph/core/domain/features/settings/setting.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_connector.dart';
 import 'package:whph/presentation/ui/features/sync/constants/sync_translation_keys.dart';
+import 'package:whph/presentation/ui/shared/services/abstraction/i_notification_service.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_translation_service.dart';
 import 'package:whph/presentation/ui/shared/utils/overlay_notification_helper.dart';
 
 /// Mixin for handling Android server mode functionality in sync devices page.
 mixin ServerModeMixin<T extends StatefulWidget> on State<T> {
-  static const String serverModeSettingKey = 'sync_server_mode_enabled';
-
   // Services to be provided by the implementing class
-  Mediator get mediator;
   ITranslationService get translationService;
-  ISettingRepository get settingRepository;
+  BackgroundSyncService get backgroundSync;
+  INotificationService get notificationService;
   ISyncServerControl? get syncServer;
 
+  StreamSubscription<bool>? _serverChanges;
   bool _isServerMode = false;
   bool get isServerMode => _isServerMode;
   set isServerMode(bool value) => _isServerMode = value;
 
-  /// Load server mode preference and sync UI state
+  /// Restores this device's server mode and follows the server from then on,
+  /// so that a Stop from the notification shows here too.
   Future<void> loadServerModePreference() async {
-    if (!Platform.isAndroid || syncServer == null) return;
+    final server = syncServer;
+    if (!Platform.isAndroid || server == null) return;
 
     try {
-      // Check if server is already running (started by platform initialization)
-      final isServerRunning = syncServer!.isRunning;
-      Logger.info('Android server mode check: isServerRunning=$isServerRunning');
-
-      if (isServerRunning && mounted) {
-        setState(() {
-          _isServerMode = true;
-        });
-        Logger.info('Server mode already running from platform initialization - UI updated to server mode');
-      } else {
-        // Fallback: check preference and start if needed
-        final setting = await settingRepository.getByKey(serverModeSettingKey);
-        final shouldStartServer = setting?.getValue<bool>() ?? false;
-        Logger.info('Server mode preference check: shouldStartServer=$shouldStartServer');
-
-        if (shouldStartServer) {
-          Logger.info('Auto-starting server mode from saved preference');
-          await startServerModeFromPreference();
-        }
-      }
+      _serverChanges = server.runningChanges.listen(_showServerMode);
+      _showServerMode(server.isRunning);
+      if (!server.isRunning) await backgroundSync.restoreServerMode();
+      if (await backgroundSync.takePerDeviceNotice()) _showMessage(SyncTranslationKeys.serverModePerDevice);
     } catch (e) {
       Logger.error('Failed to load server mode preference: ${e.runtimeType}');
     }
   }
 
-  /// Start server mode without UI notifications (for auto-start)
-  Future<void> startServerModeFromPreference() async {
-    if (syncServer == null) return;
+  void stopFollowingServerMode() => _serverChanges?.cancel();
 
-    try {
-      final success = await syncServer!.start();
+  void _showServerMode(bool isRunning) {
+    if (mounted) setState(() => _isServerMode = isRunning);
+  }
 
-      if (success && mounted) {
-        setState(() {
-          _isServerMode = true;
-        });
-        Logger.info('Server mode auto-started successfully');
-      } else {
-        Logger.warning('Failed to auto-start server mode');
-      }
-    } catch (e) {
-      Logger.error('Error auto-starting server mode: ${e.runtimeType}');
-    }
+  void _showMessage(String translationKey) {
+    if (!mounted) return;
+    OverlayNotificationHelper.showInfo(
+      context: context,
+      message: translationService.translate(translationKey),
+      duration: const Duration(seconds: 6),
+    );
   }
 
   /// Toggle server mode on/off
@@ -82,10 +61,7 @@ mixin ServerModeMixin<T extends StatefulWidget> on State<T> {
       if (_isServerMode) {
         // Stop server mode
         Logger.info('Stopping mobile sync server mode...');
-        await syncServer!.stop();
-
-        // Save preference: server mode disabled
-        await saveServerModePreference(false);
+        await backgroundSync.turnServerModeOff();
 
         setState(() {
           _isServerMode = false;
@@ -110,15 +86,13 @@ mixin ServerModeMixin<T extends StatefulWidget> on State<T> {
           );
         }
 
-        final success = await syncServer!.start();
+        final success = await backgroundSync.turnServerModeOn();
+        if (success) await _askForNotificationPermission();
 
         if (mounted) {
           OverlayNotificationHelper.hideNotification();
 
           if (success) {
-            // Save preference: server mode enabled
-            await saveServerModePreference(true);
-
             setState(() {
               _isServerMode = true;
             });
@@ -152,19 +126,10 @@ mixin ServerModeMixin<T extends StatefulWidget> on State<T> {
     }
   }
 
-  /// Save server mode preference to settings
-  Future<void> saveServerModePreference(bool enabled) async {
-    try {
-      final command = SaveSettingCommand(
-        key: serverModeSettingKey,
-        value: enabled.toString(),
-        valueType: SettingValueType.bool,
-      );
+  // Without it the service still runs, but its notification and Stop are hidden.
+  Future<void> _askForNotificationPermission() async {
+    if (await notificationService.checkPermissionStatus()) return;
 
-      await mediator.send<SaveSettingCommand, SaveSettingCommandResponse>(command);
-      Logger.debug('Server mode preference saved: $enabled');
-    } catch (e) {
-      Logger.error('Failed to save server mode preference: ${e.runtimeType}');
-    }
+    await notificationService.requestPermission();
   }
 }

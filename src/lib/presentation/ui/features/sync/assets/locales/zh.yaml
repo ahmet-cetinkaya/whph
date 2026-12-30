@@ -85,6 +85,7 @@ sync:
     stop_menu: 停止服务器
     mode_title: 服务器模式
     mode_inactive: 服务器未激活
+    per_device: "服务器模式现在按设备单独设置。如需使用，请在此开启。"
   manual:
     connection: 手动连接
     ip_address: IP 地址

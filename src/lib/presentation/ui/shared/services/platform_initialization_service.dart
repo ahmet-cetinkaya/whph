@@ -1,16 +1,15 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:whph/core/application/shared/services/abstraction/i_setup_service.dart';
 import 'package:whph/core/application/features/sync/commands/start_sync_command.dart';
 import 'package:whph/core/application/features/sync/commands/sync_now_command.dart';
-import 'package:whph/core/application/features/sync/services/abstraction/i_sync_peer_connector.dart';
 import 'package:whph/core/domain/shared/constants/app_info.dart';
 import 'package:whph/infrastructure/shared/features/window/abstractions/i_window_manager.dart';
 import 'package:whph/infrastructure/shared/services/desktop_startup_service.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_startup_settings_service.dart';
 import 'package:whph/presentation/ui/shared/services/abstraction/i_system_tray_service.dart';
 import 'package:whph/core/application/shared/services/abstraction/i_single_instance_service.dart';
-import 'package:whph/core/application/features/settings/services/abstraction/i_setting_repository.dart';
 import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:acore/acore.dart';
 import 'package:mediatr/mediatr.dart';
@@ -137,24 +136,10 @@ class PlatformInitializationService {
   }
 
   static Future<void> _initializeAndroidServerMode(IContainer container) async {
-    const String serverModeSettingKey = 'sync_server_mode_enabled';
-
     try {
-      final settingRepository = container.resolve<ISettingRepository>();
-      final setting = await settingRepository.getByKey(serverModeSettingKey);
-      final isServerModeEnabled = setting?.getValue<bool>() ?? false;
-
-      if (!isServerModeEnabled) return;
-
-      final success = await container.resolve<ISyncServerControl>().start();
-
-      if (success) {
-        Logger.info('PlatformInitializationService: Android server mode started successfully for background sync');
-      } else {
-        Logger.warning('PlatformInitializationService: Failed to start Android server mode');
-      }
+      await container.resolve<BackgroundSyncService>().restoreServerMode();
     } catch (e) {
-      Logger.error('PlatformInitializationService: Error initializing Android server mode: $e');
+      Logger.error('PlatformInitializationService: Error initializing Android server mode: ${e.runtimeType}');
     }
   }
 }

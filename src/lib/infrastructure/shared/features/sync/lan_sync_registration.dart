@@ -1,5 +1,9 @@
 import 'dart:io';
 
+import 'package:whph/core/application/features/settings/services/abstraction/i_setting_repository.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_background_execution.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
+import 'package:whph/infrastructure/android/features/sync/android_background_execution.dart';
 import 'package:acore/acore.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_change_store.dart';
@@ -30,6 +34,9 @@ import 'package:whph/infrastructure/shared/features/sync/pairing_rate_limiter.da
 import 'package:whph/infrastructure/shared/features/sync/relay_sync_client.dart';
 import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/presentation/ui/shared/utils/device_info_helper.dart';
+
+/// Server mode as versions up to 0.24.4 stored it: one synced value for every device.
+const String syncedServerModeSettingKey = 'sync_server_mode_enabled';
 
 /// Registers the LAN transport, the session engine over the Drift store and
 /// the sync runtime (server and scheduler). Needs `registerSyncPersistence`
@@ -74,6 +81,19 @@ void registerSyncTransport(IContainer container) {
     ),
   );
   container.registerSingleton<ISyncServerControl>((c) => c.resolve<LanSyncServer>());
+  container.registerSingleton<IBackgroundExecution>(
+    (_) => Platform.isAndroid ? AndroidBackgroundExecution() : const NoBackgroundExecution(),
+  );
+  container.registerSingleton<BackgroundSyncService>(
+    (c) => BackgroundSyncService(
+      execution: c.resolve<IBackgroundExecution>(),
+      server: c.resolve<ISyncServerControl>(),
+      hadSyncedServerMode: () async {
+        final setting = await c.resolve<ISettingRepository>().getByKey(syncedServerModeSettingKey);
+        return setting?.getValue<bool>() ?? false;
+      },
+    ),
+  );
   container.registerSingleton<DesktopLanSyncAdapter>((c) => DesktopLanSyncAdapter(c.resolve<LanSyncServer>()));
   container.registerSingleton<ISyncRuntime>(
     (c) => SyncRuntimeService(

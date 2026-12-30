@@ -9,6 +9,7 @@ class AppLifecycleService with WidgetsBindingObserver {
   final ISystemTrayService _systemTrayService;
   final McpRuntimeService _mcpRuntimeService;
   final bool _isMobile;
+  final Future<void> Function()? _onResumed;
   bool _isDisposed = false;
   Future<void> _lifecycleQueue = Future.value();
 
@@ -16,7 +17,9 @@ class AppLifecycleService with WidgetsBindingObserver {
     this._systemTrayService,
     this._mcpRuntimeService, {
     bool? isMobile,
-  }) : _isMobile = isMobile ?? PlatformUtils.isMobile;
+    Future<void> Function()? onResumed,
+  })  : _isMobile = isMobile ?? PlatformUtils.isMobile,
+        _onResumed = onResumed;
 
   /// Initialize the lifecycle service
   void initialize() {
@@ -59,6 +62,7 @@ class AppLifecycleService with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         await _systemTrayService.cancelTrayNotification();
         await _mcpRuntimeService.enterForeground();
+        await _onResumed?.call();
         break;
       case AppLifecycleState.paused:
       case AppLifecycleState.inactive:

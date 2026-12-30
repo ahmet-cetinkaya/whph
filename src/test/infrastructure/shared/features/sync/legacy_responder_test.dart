@@ -52,6 +52,20 @@ void main() {
   });
   tearDown(() => server.stop());
 
+  test('the server reports each change of its running state', () async {
+    await server.stop();
+    final changes = <bool>[];
+    final subscription = server.runningChanges.listen(changes.add);
+
+    await server.start();
+    await server.stop();
+    await server.stop();
+    await Future<void>.delayed(Duration.zero);
+    await subscription.cancel();
+
+    expect(changes, [true, false]);
+  });
+
   group('acceptance 4: legacy clients against the new server', () {
     test('push path (Android and desktop initiators): refused with versionMismatchError, no silent success', () async {
       final b = host.device;

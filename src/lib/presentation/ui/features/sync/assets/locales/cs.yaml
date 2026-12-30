@@ -105,6 +105,7 @@ sync:
     stop_menu: Zastavit server
     mode_title: Režim serveru
     mode_inactive: Server neaktivní
+    per_device: "Režim serveru se nyní nastavuje pro každé zařízení zvlášť. Pokud ho chcete, zapněte ho zde."
   manual:
     connection: Manuální připojení
     ip_address: IP adresa

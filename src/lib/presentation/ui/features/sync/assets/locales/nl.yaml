@@ -105,6 +105,7 @@ sync:
     stop_menu: Server stoppen
     mode_title: Servermodus
     mode_inactive: Server inactief
+    per_device: "De servermodus wordt nu per apparaat ingesteld. Zet hem hier aan als je hem wilt gebruiken."
   manual:
     connection: Handmatige verbinding
     ip_address: IP-adres

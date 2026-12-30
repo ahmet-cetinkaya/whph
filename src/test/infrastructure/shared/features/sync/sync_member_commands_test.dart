@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:acore/acore.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_background_execution.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:whph/core/application/features/sync/commands/cancel_pairing_command.dart';
 import 'package:whph/core/application/features/sync/commands/confirm_group_switch_command.dart';
 import 'package:whph/core/application/features/sync/commands/confirm_pairing_code_command.dart';
@@ -71,12 +73,28 @@ SyncDevice _legacyDevice(String id, String name) => SyncDevice(
       lastSyncDate: DateTime.utc(2025, 6, 1),
     );
 
+class _RecordingExecution extends NoBackgroundExecution {
+  final List<String> calls = [];
+
+  @override
+  Future<bool> start() async {
+    calls.add('start');
+    return true;
+  }
+
+  @override
+  Future<void> stop() async => calls.add('stop');
+}
+
 class _RecordingServer implements ISyncServerControl {
   final List<String> events;
   @override
   bool isRunning = false;
 
   _RecordingServer(this.events);
+
+  @override
+  Stream<bool> get runningChanges => const Stream.empty();
 
   @override
   Future<bool> start() async {
@@ -247,12 +265,19 @@ void main() {
 
     test('SyncNowCommandHandler syncs all peers or one and reports completion', () async {
       final runner = _RecordingRunner();
-      final handler = SyncNowCommandHandler(SyncScheduler(runner));
+      final execution = _RecordingExecution();
+      final backgroundSync = BackgroundSyncService(
+        execution: execution,
+        server: _RecordingServer([]),
+        hadSyncedServerMode: () async => false,
+      );
+      final handler = SyncNowCommandHandler(SyncScheduler(runner), backgroundSync);
 
       final all = await handler.call(SyncNowCommand());
       final one = await handler.call(SyncNowCommand(memberId: 'peer-1'));
 
       expect(runner.requests, [null, 'peer-1']);
+      expect(execution.calls, ['start', 'stop', 'start', 'stop'], reason: 'each run is held from start to end');
       expect(all.isComplete, isTrue, reason: 'nothing to do counts as complete');
       expect(one.isComplete, isTrue);
       expect(one.syncedDeviceCount, 1);

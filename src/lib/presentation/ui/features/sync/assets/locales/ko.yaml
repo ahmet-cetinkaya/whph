@@ -87,6 +87,7 @@ sync:
     stop_menu: 서버 중지
     mode_title: 서버 모드
     mode_inactive: 서버 비활성
+    per_device: "서버 모드는 이제 기기별로 설정합니다. 사용하려면 여기에서 켜세요."
   manual:
     connection: 수동 연결
     ip_address: IP 주소

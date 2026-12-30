@@ -11,6 +11,9 @@ abstract interface class ISyncPeerConnector {
 abstract interface class ISyncServerControl {
   bool get isRunning;
 
+  /// Emits [isRunning] each time it changes.
+  Stream<bool> get runningChanges;
+
   /// Returns `false` when the port cannot be bound.
   Future<bool> start();
 

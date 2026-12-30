@@ -32,6 +32,7 @@ import 'package:whph_sync_core/whph_sync_core.dart';
 import 'package:whph/core/application/features/sync/services/sync_pairing_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/core/application/features/sync/services/sync_scheduler.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/sync/commands/start_sync_command.dart';
 import 'package:whph/core/application/features/sync/commands/stop_sync_command.dart';
@@ -127,7 +128,7 @@ void registerSyncFeature(
       ),
     )
     ..registerHandler<SyncNowCommand, SyncNowCommandResponse, SyncNowCommandHandler>(
-      () => SyncNowCommandHandler(container.resolve<SyncScheduler>()),
+      () => SyncNowCommandHandler(container.resolve<SyncScheduler>(), container.resolve<BackgroundSyncService>()),
     )
     ..registerHandler<GetListSyncMembersQuery, GetListSyncMembersQueryResponse, GetListSyncMembersQueryHandler>(
       () => GetListSyncMembersQueryHandler(summaryReader()),

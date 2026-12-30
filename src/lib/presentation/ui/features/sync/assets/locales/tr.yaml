@@ -109,6 +109,7 @@ sync:
     stop_menu: Sunucuyu Durdur
     mode_title: Sunucu Modu
     mode_inactive: Sunucu Hızlı Erişim
+    per_device: "Sunucu modu artık her cihaz için ayrı ayarlanıyor. İstiyorsanız buradan açın."
   manual:
     connection: Manuel Bağlantı
     ip_address: IP Adresi

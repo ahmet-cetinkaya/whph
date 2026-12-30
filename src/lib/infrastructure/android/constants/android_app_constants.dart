@@ -32,6 +32,7 @@ class _Channels {
   String get workManager => "${AndroidAppConstants.packageName}/work_manager";
   String get sync => "${AndroidAppConstants.packageName}/sync";
   String get share => "${AndroidAppConstants.packageName}/share";
+  String get backgroundSync => "${AndroidAppConstants.packageName}/background_sync";
 }
 
 /// Notification channel constants

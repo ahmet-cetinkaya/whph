@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:easy_localization/easy_localization.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:whph/core/domain/shared/constants/app_info.dart';
 import 'package:whph/presentation/ui/app/services/app_initialization_service.dart';
 import 'package:whph/presentation/ui/app/services/app_lifecycle_service.dart';
@@ -57,6 +58,7 @@ class _AppState extends State<App> {
     _lifecycleService = AppLifecycleService(
       widget.container.resolve<ISystemTrayService>(),
       widget.container.resolve<McpRuntimeService>(),
+      onResumed: () => widget.container.resolve<BackgroundSyncService>().onAppVisible(),
     );
 
     _themeService = widget.container.resolve<IThemeService>();

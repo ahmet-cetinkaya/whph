@@ -85,6 +85,7 @@ sync:
     stop_menu: サーバーを停止
     mode_title: サーバーモード
     mode_inactive: サーバー非アクティブ
+    per_device: "サーバーモードはデバイスごとの設定になりました。使う場合はここでオンにしてください。"
   manual:
     connection: 手動接続
     ip_address: IPアドレス

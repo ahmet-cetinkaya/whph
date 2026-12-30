@@ -101,6 +101,7 @@ sync:
     stop_menu: Stop server
     mode_title: Servertilstand
     mode_inactive: Server inaktiv
+    per_device: "Servertilstand indstilles nu pr. enhed. Slå den til her, hvis du vil bruge den."
   manual:
     connection: Manuel forbindelse
     ip_address: IP-adresse

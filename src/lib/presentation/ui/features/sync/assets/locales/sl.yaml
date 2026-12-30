@@ -119,6 +119,7 @@ sync:
     error: Napaka
     mode_title: Način strežnika
     mode_inactive: Strežnik ni aktiven
+    per_device: "Način strežnika se zdaj nastavi za vsako napravo posebej. Če ga želite, ga vklopite tukaj."
   manual:
     connection: Ročna povezava
     ip_address: IP naslov
