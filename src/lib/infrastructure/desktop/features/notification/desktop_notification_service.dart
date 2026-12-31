@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'package:whph/core/application/shared/utils/key_helper.dart';
@@ -99,6 +101,19 @@ class DesktopNotificationService extends BaseNotificationService {
     }
   }
 
+  /// Many Linux desktops read a body as markup, where a task title with "<" or "&" would be shown wrong.
+  @visibleForTesting
+  static String linuxBody(String body, {required bool isReadAsMarkup}) =>
+      isReadAsMarkup ? const HtmlEscape(HtmlEscapeMode.element).convert(body) : body;
+
+  Future<String> _shownBody(String body) async {
+    if (!Platform.isLinux) return body;
+    final linux =
+        _flutterLocalNotifications.resolvePlatformSpecificImplementation<LinuxFlutterLocalNotificationsPlugin>();
+    final capabilities = await linux?.getCapabilities();
+    return linuxBody(body, isReadAsMarkup: capabilities?.bodyMarkup ?? false);
+  }
+
   @override
   Future<void> show({
     required String title,
@@ -135,7 +150,7 @@ class DesktopNotificationService extends BaseNotificationService {
       await _flutterLocalNotifications.show(
         id ?? KeyHelper.generateNumericId(),
         title,
-        body,
+        await _shownBody(body),
         notificationDetails,
         payload: payload,
       );
