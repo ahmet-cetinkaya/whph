@@ -1,0 +1,1 @@
+• Corregido: no se podían añadir tareas ni hábitos nuevos cuando una lista llegaba a unos 190 elementos; actualiza todos tus dispositivos a la 0.24.5, hasta entonces no se sincronizan entre sí

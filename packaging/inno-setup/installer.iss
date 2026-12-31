@@ -1,6 +1,6 @@
 [Setup]
 AppName=WHPH
-AppVersion=0.24.4
+AppVersion=0.24.5
 AppPublisher=Ahmet Çetinkaya
 AppPublisherURL=https://github.com/ahmet-cetinkaya/whph
 AppSupportURL=https://github.com/ahmet-cetinkaya/whph/issues

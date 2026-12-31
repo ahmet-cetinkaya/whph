@@ -8,6 +8,11 @@ and this project adheres to
 
 ## [Unreleased]
 
+## [0.24.5] - YYYY-MM-DD
+
+### Fixed
+- Fixed new tasks and habits no longer being added once a list had grown to about 190 items; update all your devices to 0.24.5, until then they do not sync with each other
+
 ## [0.24.4] - 2026-10-04
 
 ### Fixed
@@ -1788,7 +1793,8 @@ and this project adheres to
 - Add scroll controllers to today page
 - Fix hasNext logic in PaginatedList
 
-[unreleased]: https://github.com/ahmet-cetinkaya/whph/compare/v0.24.4...HEAD
+[unreleased]: https://github.com/ahmet-cetinkaya/whph/compare/v0.24.5...HEAD
+[0.24.5]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.5
 [0.24.4]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.4
 [0.24.3]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.3
 [0.24.2]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.2

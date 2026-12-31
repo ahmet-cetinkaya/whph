@@ -1,0 +1,1 @@
+• Popravljeno: ko je seznam dosegel približno 190 vnosov, novih opravil in navad ni bilo več mogoče dodati; posodobite vse naprave na 0.24.5, dotlej se med seboj ne sinhronizirajo

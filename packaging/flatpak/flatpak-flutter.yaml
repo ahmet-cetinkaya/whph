@@ -79,7 +79,7 @@ modules:
     sources:
       - type: git
         url: https://github.com/ahmet-cetinkaya/whph.git
-        tag: v0.24.4
+        tag: v0.24.5
         disable-submodules: true
         x-checker-data:
           type: git

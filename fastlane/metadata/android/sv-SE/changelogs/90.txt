@@ -1,0 +1,1 @@
+• Rättat: nya uppgifter och vanor gick inte längre att lägga till när en lista nått omkring 190 poster; uppdatera alla dina enheter till 0.24.5, fram till dess synkroniseras de inte med varandra

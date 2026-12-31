@@ -1,0 +1,1 @@
+• Rettet: nye oppgaver og vaner kunne ikke lenger legges til når en liste hadde nådd omtrent 190 elementer; oppdater alle enhetene dine til 0.24.5, frem til da synkroniserer de ikke med hverandre

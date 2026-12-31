@@ -1,0 +1,1 @@
+• Correction : impossible d'ajouter des tâches et des habitudes quand une liste atteignait environ 190 éléments ; mettez à jour tous vos appareils en 0.24.5, sinon ils ne se synchronisent pas entre eux

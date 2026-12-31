@@ -1,0 +1,1 @@
+• Opraveno: do seznamu s přibližně 190 položkami už nešlo přidat nové úkoly ani návyky; aktualizujte všechna zařízení na 0.24.5, do té doby se mezi sebou nesynchronizují

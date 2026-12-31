@@ -1,0 +1,1 @@
+• Remediat: nu se mai puteau adăuga sarcini și obiceiuri noi când o listă ajungea la aproximativ 190 de elemente; actualizați toate dispozitivele la 0.24.5, până atunci nu se sincronizează între ele

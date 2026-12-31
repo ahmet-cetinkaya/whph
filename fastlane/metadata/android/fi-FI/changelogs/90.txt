@@ -1,0 +1,1 @@
+• Korjattu: uusia tehtäviä ja tapoja ei voinut enää lisätä, kun luettelossa oli noin 190 kohdetta; päivitä kaikki laitteesi versioon 0.24.5, sitä ennen ne eivät synkronoidu keskenään

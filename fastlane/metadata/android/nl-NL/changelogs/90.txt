@@ -1,0 +1,1 @@
+• Opgelost: nieuwe taken en gewoontes konden niet meer worden toegevoegd zodra een lijst ongeveer 190 items had; werk al je apparaten bij naar 0.24.5, tot dan synchroniseren ze niet met elkaar
