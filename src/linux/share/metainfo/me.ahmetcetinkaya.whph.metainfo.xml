@@ -1459,6 +1459,19 @@
     <display_length compare="ge">360</display_length>
   </requires>
   <releases>
+    <release version="0.24.5" date="2026-12-31">
+      <url
+        type="details"
+      >https://github.com/ahmet-cetinkaya/whph/blob/v0.24.5/CHANGELOG.md</url>
+      <description>
+        <ul>
+          <li
+          >Fixed new tasks and habits no longer being added once a list had grown to about 190 items; update all your devices to 0.24.5, until then they do not sync with each other</li>
+          <li
+          >Fixed Android reminders being lost after a restart of the phone, until the app was opened, when exact alarms are not allowed; such reminders can come late</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.24.4" date="2026-10-04">
       <url
         type="details"
