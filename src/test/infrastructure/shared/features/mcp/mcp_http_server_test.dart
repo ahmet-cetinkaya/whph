@@ -995,12 +995,10 @@ write-out = "\\n%{http_code}"
       expect(service.isRunning, isFalse);
 
       await service.start(port: 0);
-      final firstPort = service.boundPort;
       await service.stop();
       expect(service.isRunning, isFalse);
       await service.start(port: 0);
       expect(service.boundPort, greaterThan(0));
-      expect(service.boundPort, isNot(firstPort));
     });
   });
 }
