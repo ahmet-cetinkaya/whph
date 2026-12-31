@@ -21,10 +21,10 @@ void main() {
     }
   });
 
-  test('near the end of the range a longer rank is used while one fits', () {
-    final last = 'z' * 12;
-
-    expectBehind(rankAfter(last), last);
+  test('the ranks without room are the ones a text query for them selects', () {
+    for (final last in ['U', 'zzzzyzzz', 'zzzzzyz', firstRankWithoutRoom, 'z' * 12]) {
+      expect(rankAfter(last) == null, last.compareTo(firstRankWithoutRoom) >= 0, reason: last);
+    }
   });
 
   test('no rank is left behind a full or an invalid rank', () {

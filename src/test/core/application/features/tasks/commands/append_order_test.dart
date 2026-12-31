@@ -2,6 +2,8 @@ import 'package:acore/acore.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whph/core/application/features/habits/commands/save_habit_command.dart';
 import 'package:whph/core/application/features/tasks/commands/save_task_command.dart';
+import 'package:whph/core/application/shared/utils/list_rank_repair.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/domain/features/habits/habit.dart';
 import 'package:whph/core/domain/features/tasks/task.dart';
 import 'package:whph/infrastructure/persistence/features/habits/repositories/drift_habits_repository.dart';
@@ -86,21 +88,54 @@ void main() {
     expect(OrderRank.needsNormalization([for (final task in await listInOrder(null)) task.order]), isFalse);
   });
 
-  test('a device on the old sync gets the new task from a repair, not the renumbered order', () async {
-    await seedFullList('old');
-    // Stored times have whole seconds, and the last sync has to lie after the seeded tasks.
-    await Future<void>.delayed(const Duration(seconds: 2));
-    final lastSync = DateTime.now().toUtc().subtract(const Duration(seconds: 1));
+  test('the repair at start renumbers full lists only, without editing anything', () async {
+    await tasks.add(Task(id: 'parent', createdDate: DateTime.utc(2026), title: 'parent', order: 'U'));
+    await seedFullList('sub', parentTaskId: 'parent');
+    final before = await titlesInOrder('parent');
 
-    await saveTask(SaveTaskCommand(title: 'new'));
+    await repairFullLists(tasks, DriftHabitRepository.withDatabase(database));
 
-    final sent = (await tasks.getPaginatedSyncData(lastSync)).data;
-    expect(sent.createSync.map((task) => task.title), ['new']);
-    expect(sent.updateSync, isEmpty);
-    // That device still holds the old ranks, and no rank within the limit sorts behind the last of them.
-    final ranksThere = fullListRanks();
-    final sortingBeforeNew = ranksThere.where((rank) => rank.compareTo(sent.createSync.single.order) < 0).length;
-    expect(sortingBeforeNew, lessThan(ranksThere.length ~/ 2), reason: 'the new task shows near the start there');
+    expect(await titlesInOrder('parent'), before);
+    final subtasks = await listInOrder('parent');
+    expect(rankAfter(subtasks.last.order), isNotNull);
+    expect(subtasks.every((task) => task.modifiedDate == null), isTrue);
+    expect((await tasks.getById('parent'))!.order, 'U');
+  });
+
+  /// What a device holds after the repair: the ranks by id, in the visible order.
+  Future<Map<String, String>> repairedRanks(Iterable<(String, String)> idsAndRanks) async {
+    await tasks.truncate();
+    for (final (id, rank) in idsAndRanks) {
+      await tasks.add(Task(id: id, createdDate: DateTime.utc(2026), title: id, order: rank));
+    }
+    await repairFullLists(tasks, DriftHabitRepository.withDatabase(database));
+    return {for (final task in await listInOrder(null)) task.id: task.order};
+  }
+
+  test('devices holding different items give every shared item the same rank', () async {
+    final all = [for (final (index, rank) in fullListRanks().indexed) ('old$index', rank)];
+
+    final here = await repairedRanks(all);
+    // The other device misses some items the first one has: deleted there, or not synced yet.
+    final there = await repairedRanks([
+      for (final (index, item) in all.indexed)
+        if (index % 3 != 0) item
+    ]);
+
+    expect(there, {for (final id in there.keys) id: here[id]});
+    final newRankHere = rankAfter(here.values.last)!;
+    expect(there.values.every((rank) => rank.compareTo(newRankHere) < 0), isTrue);
+  });
+
+  test('devices whose ranks differ each keep their own order', () async {
+    final ranks = fullListRanks();
+    final ids = [for (var i = 0; i < ranks.length; i++) 'old$i'];
+
+    final here = await repairedRanks([for (var i = 0; i < ids.length; i++) (ids[i], ranks[i])]);
+    final there = await repairedRanks([for (var i = 0; i < ids.length; i++) (ids[ids.length - 1 - i], ranks[i])]);
+
+    expect(here.keys, ids);
+    expect(there.keys, ids.reversed);
   });
 
   test('a full subtask list is repaired without touching any other list', () async {

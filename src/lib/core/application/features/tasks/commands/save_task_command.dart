@@ -1,4 +1,5 @@
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/shared/utils/list_rank_repair.dart';
 import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/tasks/constants/task_translation_keys.dart';
 import 'package:whph/core/application/shared/utils/key_helper.dart';
@@ -333,10 +334,7 @@ class SaveTaskCommandHandler implements IRequestHandler<SaveTaskCommand, SaveTas
       final newOrder = request.order ??
           await appendOrderRank<Task>(
             _taskRepository,
-            siblings: CustomWhereFilter(
-              "parent_task_id ${request.parentTaskId != null ? '= ?' : 'IS NULL'} AND deleted_date IS NULL",
-              request.parentTaskId != null ? [request.parentTaskId!] : [],
-            ),
+            siblings: siblingTasks(request.parentTaskId),
             orderOf: (task) => task.order,
             setOrder: (task, order) => task.order = order,
           );

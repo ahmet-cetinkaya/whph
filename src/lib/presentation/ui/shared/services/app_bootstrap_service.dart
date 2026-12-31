@@ -6,6 +6,9 @@ import 'package:whph/core/application/application_container.dart';
 import 'package:whph/core/application/features/app_usages/commands/start_track_app_usages_command.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_service.dart';
 import 'package:whph/core/application/features/demo/services/abstraction/i_demo_data_service.dart';
+import 'package:whph/core/application/features/habits/services/i_habit_repository.dart';
+import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
+import 'package:whph/core/application/shared/utils/list_rank_repair.dart';
 import 'package:whph/core/application/features/sync/services/database_integrity_service.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_pagination_service.dart';
 import 'package:whph/core/domain/shared/constants/demo_config.dart';
@@ -92,6 +95,7 @@ class AppBootstrapService {
     await reminderService.initialize();
 
     await _validateSyncStateAndIntegrity(container);
+    await _repairFullLists(container);
 
     if (DemoConfig.isDemoModeEnabled) {
       try {
@@ -100,6 +104,15 @@ class AppBootstrapService {
       } catch (e) {
         Logger.error('AppBootstrapService: Error initializing demo data: $e');
       }
+    }
+  }
+
+  /// Best effort: a list that stays full is renumbered on its next add, so a failure here must not stop the start.
+  static Future<void> _repairFullLists(IContainer container) async {
+    try {
+      await repairFullLists(container.resolve<ITaskRepository>(), container.resolve<IHabitRepository>());
+    } catch (e, stackTrace) {
+      Logger.error('Error while renumbering full lists', error: e, stackTrace: stackTrace);
     }
   }
 
