@@ -96,12 +96,12 @@ void main() {
       customWhereFilter: anyNamed('customWhereFilter'),
       customOrder: anyNamed('customOrder'),
     )).thenAnswer((_) async => storedHabits);
-    when(habitRepository.add(any)).thenAnswer((invocation) async {
+    when(habitRepository.addKeepingDates(any)).thenAnswer((invocation) async {
       storedHabits.add(invocation.positionalArguments.single as Habit);
     });
-    when(habitRepository.updateMultiple(any)).thenAnswer((_) async {});
-    when(taskRepository.updateMultiple(any)).thenAnswer((_) async {});
-    when(noteRepository.updateMultiple(any)).thenAnswer((_) async {});
+    when(habitRepository.updatePositions(any)).thenAnswer((_) async {});
+    when(taskRepository.updatePositions(any)).thenAnswer((_) async {});
+    when(noteRepository.updatePositions(any)).thenAnswer((_) async {});
     when(migrationService.isMigrationNeeded(any)).thenReturn(false);
 
     final mediator = Mediator(Pipeline())
@@ -226,6 +226,7 @@ void main() {
     await importHandler.call(ImportDataCommand(backup, ImportStrategy.merge));
 
     verifyNever(syncDeviceRepository.add(any));
+    verifyNever(syncDeviceRepository.addKeepingDates(any));
     verifyNever(syncDeviceRepository.update(any));
   });
 

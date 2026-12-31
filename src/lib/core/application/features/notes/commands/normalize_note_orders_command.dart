@@ -36,7 +36,7 @@ class NormalizeNoteOrdersCommandHandler
 
     // Assign clean, evenly spaced orders and batch update in one transaction.
     OrderRank.assignSequential<Note>(allNotes, setOrder: (note, order) => note.order = order);
-    await _noteRepository.updateMultiple(allNotes);
+    await _noteRepository.updatePositions(allNotes);
 
     return NormalizeNoteOrdersResponse(allNotes.length);
   }

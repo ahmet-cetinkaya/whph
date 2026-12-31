@@ -164,22 +164,22 @@ void main() {
       customWhereFilter: anyNamed('customWhereFilter'),
       customOrder: anyNamed('customOrder'),
     )).thenAnswer((_) async => storedTasks);
-    when(contextHabitRepository.add(any)).thenAnswer((invocation) async {
+    when(contextHabitRepository.addKeepingDates(any)).thenAnswer((invocation) async {
       storedHabits.add(invocation.positionalArguments.single as Habit);
     });
-    when(contextHabitRepository.updateMultiple(any)).thenAnswer((_) async {});
-    when(contextTaskRepository.add(any)).thenAnswer((invocation) async {
+    when(contextHabitRepository.updatePositions(any)).thenAnswer((_) async {});
+    when(contextTaskRepository.addKeepingDates(any)).thenAnswer((invocation) async {
       storedTasks.add(invocation.positionalArguments.single as Task);
     });
-    when(contextTaskRepository.updateMultiple(any)).thenAnswer((_) async {});
+    when(contextTaskRepository.updatePositions(any)).thenAnswer((_) async {});
     when(contextNoteRepository.getAll(
       customWhereFilter: anyNamed('customWhereFilter'),
       customOrder: anyNamed('customOrder'),
     )).thenAnswer((_) async => storedNotes);
-    when(contextNoteRepository.add(any)).thenAnswer((invocation) async {
+    when(contextNoteRepository.addKeepingDates(any)).thenAnswer((invocation) async {
       storedNotes.add(invocation.positionalArguments.single as Note);
     });
-    when(contextNoteRepository.updateMultiple(any)).thenAnswer((_) async {});
+    when(contextNoteRepository.updatePositions(any)).thenAnswer((_) async {});
   });
 
   tearDown(() async {
@@ -232,7 +232,7 @@ void main() {
 
       await handler.call(ImportDataCommand(backupData, ImportStrategy.replace));
 
-      final importedHabit = verify(contextHabitRepository.add(captureAny)).captured.single as Habit;
+      final importedHabit = verify(contextHabitRepository.addKeepingDates(captureAny)).captured.single as Habit;
       expect(importedHabit.order, 'V');
     });
 
@@ -339,7 +339,7 @@ void main() {
         customOrder: captureAnyNamed('customOrder'),
       )).captured.single as List<CustomOrder>;
       expect(capturedOrders.map((order) => order.field), ['order', 'created_date', 'id']);
-      verify(contextTaskRepository.updateMultiple(any)).called(1);
+      verify(contextTaskRepository.updatePositions(any)).called(1);
     });
 
     test('replaces malformed, absent, and wrong-type entity ranks with the initial rank', () async {
@@ -359,17 +359,17 @@ void main() {
       when(mockCompressionService.validateChecksum(backupData)).thenAnswer((_) async => true);
       when(mockCompressionService.extractFromWhphFile(backupData))
           .thenAnswer((_) => compressionService.extractFromWhphFile(backupData));
-      when(contextHabitRepository.add(any)).thenAnswer((invocation) async {
+      when(contextHabitRepository.addKeepingDates(any)).thenAnswer((invocation) async {
         final habit = invocation.positionalArguments.single as Habit;
         persistedHabitOrder = habit.order;
         storedHabits.add(habit);
       });
-      when(contextTaskRepository.add(any)).thenAnswer((invocation) async {
+      when(contextTaskRepository.addKeepingDates(any)).thenAnswer((invocation) async {
         final task = invocation.positionalArguments.single as Task;
         persistedTaskOrder = task.order;
         storedTasks.add(task);
       });
-      when(contextNoteRepository.add(any)).thenAnswer((invocation) async {
+      when(contextNoteRepository.addKeepingDates(any)).thenAnswer((invocation) async {
         final note = invocation.positionalArguments.single as Note;
         persistedNoteOrder = note.order;
         storedNotes.add(note);

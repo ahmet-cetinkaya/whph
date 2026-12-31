@@ -22,7 +22,7 @@ import 'package:whph/core/application/features/app_usages/services/abstraction/i
 import 'package:whph/core/application/features/notes/services/abstraction/i_note_repository.dart';
 import 'package:whph/core/application/features/notes/services/abstraction/i_note_tag_repository.dart';
 import 'dart:convert';
-import 'package:acore/acore.dart';
+import 'package:acore/acore.dart' hide IRepository;
 import 'package:whph/core/domain/features/app_usages/app_usage.dart';
 import 'package:whph/core/domain/features/tags/tag.dart';
 import 'package:whph/core/domain/features/tags/tag_tag.dart';
@@ -46,6 +46,7 @@ import 'package:whph/core/application/features/settings/constants/settings_trans
 import 'package:whph/core/application/features/settings/services/abstraction/i_import_data_migration_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_membership_service.dart';
 import 'package:whph/core/application/shared/services/abstraction/i_compression_service.dart';
+import 'package:whph/core/application/shared/services/abstraction/i_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
 import 'dart:io';
@@ -274,7 +275,7 @@ class ImportDataCommandHandler implements IRequestHandler<ImportDataCommand, Imp
       OrderRank.assignSequential<Task>(siblings, setOrder: (task, order) => task.order = order);
     }
 
-    await taskRepository.updateMultiple(allTasks);
+    await taskRepository.updatePositions(allTasks);
   }
 
   /// Creates a backup of current database before import
@@ -681,19 +682,23 @@ class ImportDataCommandHandler implements IRequestHandler<ImportDataCommand, Imp
             }
           }
 
+          final isCreatedDateMissing = item['createdDate'] == null;
+          if (isCreatedDateMissing) item['createdDate'] = DateTime.now().toUtc().toIso8601String();
+
           // Deserialize entity
           final entity = config.fromJson(item);
 
           if (strategy == ImportStrategy.merge) {
             final existing = await config.repository.getById(entity.id);
             if (existing != null) {
+              if (isCreatedDateMissing) entity.createdDate = existing.createdDate;
               await config.repository.update(entity);
               successCount++;
               continue;
             }
           }
 
-          await config.repository.add(entity);
+          await config.repository.addKeepingDates(entity);
           successCount++;
         } catch (itemError, itemStack) {
           if (kDebugMode) {

@@ -4,6 +4,9 @@ abstract class IRepository<T extends acore.BaseEntity<TId>, TId> extends acore.I
   Future<void> hardDeleteSoftDeleted(DateTime beforeDate);
   Future<void> truncate();
 
+  /// [add] for a row from a backup: its dates are stored as they are, where [add] sets the creation date to now.
+  Future<void> addKeepingDates(T item);
+
   /// Updates multiple entities in a single batch operation.
   /// This is more efficient than calling update() multiple times.
   Future<void> updateMultiple(List<T> items);
