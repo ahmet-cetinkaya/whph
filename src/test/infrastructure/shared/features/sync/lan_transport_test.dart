@@ -38,7 +38,8 @@ void main() {
       {LanConnectionLimits? limits,
       PairingRateLimiter? pairingLimiter,
       bool Function(String address)? isAllowedSource,
-      Duration firstFrameTimeout = defaultFirstFrameTimeout}) async {
+      Duration firstFrameTimeout = defaultFirstFrameTimeout,
+      Duration legacyLifetime = legacyConnectionLifetime}) async {
     final server = LanSyncServer(
       host: host,
       port: 0,
@@ -47,6 +48,7 @@ void main() {
       pairingLimiter: pairingLimiter,
       isAllowedSource: isAllowedSource,
       firstFrameTimeout: firstFrameTimeout,
+      legacyLifetime: legacyLifetime,
     );
     expect(await server.start(), isTrue);
     servers.add(server);
@@ -136,6 +138,53 @@ void main() {
       for (final socket in open) {
         await socket.close();
       }
+    });
+
+    test('a connection without a sub-protocol ends after its lifetime although it keeps sending', () async {
+      final (_, b, _) = await pairedDevices();
+      final server = await startServer(DeviceHost(b), legacyLifetime: _shortTimeout);
+      final socket = await WebSocket.connect('ws://$_loopback:${server.port}');
+      final chatter = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        if (socket.readyState == WebSocket.open) socket.add('{}');
+      });
+      addTearDown(chatter.cancel);
+
+      final closedByServer = Completer<void>();
+      socket.listen((_) {}, onDone: closedByServer.complete);
+      await closedByServer.future.timeout(const Duration(seconds: 5));
+
+      while (server.activeConnectionCount > 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+
+    test('connections without a sub-protocol leave the other slots to paired devices', () async {
+      final (_, b, _) = await pairedDevices();
+      final server = await startServer(DeviceHost(b));
+      final url = 'ws://$_loopback:${server.port}';
+      final open = [for (var i = 0; i < lanMaxLegacyConnectionsPerSource; i++) await WebSocket.connect(url)];
+
+      await expectLater(WebSocket.connect(url), throwsA(isA<WebSocketException>()));
+      open.add(await WebSocket.connect(url, protocols: [lanSyncSubprotocol]));
+
+      for (final socket in open) {
+        await socket.close();
+      }
+    });
+
+    test('connections without a sub-protocol get three slots in all, and give them back', () {
+      final limits = LanConnectionLimits();
+      expect(limits.tryAdmitLegacy('10.0.0.1'), isTrue);
+      expect(limits.tryAdmitLegacy('10.0.0.1'), isTrue);
+      expect(limits.tryAdmitLegacy('10.0.0.1'), isFalse);
+      expect(limits.tryAdmitLegacy('10.0.0.2'), isTrue);
+      expect(limits.tryAdmitLegacy('10.0.0.3'), isFalse);
+      expect(limits.tryAdmit('10.0.0.3'), isTrue);
+
+      limits.releaseLegacy('10.0.0.1');
+
+      expect(limits.tryAdmitLegacy('10.0.0.3'), isTrue);
+      expect(limits.activeCount, 4);
     });
 
     test('a connection from a source the allow-check rejects gets 403', () async {
