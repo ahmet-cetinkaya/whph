@@ -201,6 +201,13 @@ abstract class DriftBaseRepository<TEntity extends acore.BaseEntity<TEntityId>, 
       item.modifiedDate = now;
     }
 
+    await updatePositions(items);
+  }
+
+  @override
+  Future<void> updatePositions(List<TEntity> items) async {
+    if (items.isEmpty) return;
+
     try {
       await database.transaction(() async {
         for (final item in items) {

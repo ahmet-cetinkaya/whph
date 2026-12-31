@@ -14,4 +14,8 @@ abstract class IRepository<T extends acore.BaseEntity<TId>, TId> extends acore.I
   /// Updates multiple entities in a single batch operation.
   /// This is more efficient than calling update() multiple times.
   Future<void> updateMultiple(List<T> items);
+
+  /// [updateMultiple] for new list positions only: the items keep their modification date, so that a sync does
+  /// not let this device's copy of their other fields win over a newer edit made elsewhere.
+  Future<void> updatePositions(List<T> items);
 }

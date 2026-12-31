@@ -1,4 +1,5 @@
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/tasks/constants/task_translation_keys.dart';
 import 'package:whph/core/application/shared/utils/key_helper.dart';
 import 'package:whph/core/domain/features/tasks/models/recurrence_configuration.dart';
@@ -329,18 +330,16 @@ class SaveTaskCommandHandler implements IRequestHandler<SaveTaskCommand, SaveTas
 
       await _taskRepository.update(task);
     } else {
-      final lastTasks = await _taskRepository.getList(
-        0,
-        1,
-        customWhereFilter: CustomWhereFilter(
-          "parent_task_id ${request.parentTaskId != null ? '= ?' : 'IS NULL'} AND deleted_date IS NULL",
-          request.parentTaskId != null ? [request.parentTaskId!] : [],
-        ),
-        customOrder: [CustomOrder(field: "order", direction: SortDirection.desc)],
-      );
-
-      final lastOrder = lastTasks.items.isNotEmpty ? lastTasks.items.first.order : null;
-      final newOrder = request.order ?? OrderRank.neighborRank(beforeOrder: lastOrder, afterOrder: null);
+      final newOrder = request.order ??
+          await appendOrderRank<Task>(
+            _taskRepository,
+            siblings: CustomWhereFilter(
+              "parent_task_id ${request.parentTaskId != null ? '= ?' : 'IS NULL'} AND deleted_date IS NULL",
+              request.parentTaskId != null ? [request.parentTaskId!] : [],
+            ),
+            orderOf: (task) => task.order,
+            setOrder: (task, order) => task.order = order,
+          );
 
       // Resolve default reminder for new task
       ReminderTime plannedDateReminderTime;

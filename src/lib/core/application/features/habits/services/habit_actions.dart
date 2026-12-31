@@ -1,4 +1,5 @@
 import 'package:acore/acore.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/habits/services/habit_day_state_resolver.dart';
 import 'package:whph/core/application/features/habits/services/habit_record_operations_service.dart';
 import 'package:whph/core/application/features/habits/services/habit_time_record_service.dart';
@@ -143,15 +144,11 @@ final class HabitActions {
   Future<HabitActionResult> create(HabitValues values, List<String> tagIds, HabitBeforeCommit beforeCommit) async {
     final result = await _transactions.run(() async {
       await _validateTags(tagIds);
-      final last = await _habitRepository.getList(
-        0,
-        1,
-        customWhereFilter: CustomWhereFilter('deleted_date IS NULL', const []),
-        customOrder: [CustomOrder(field: 'order', direction: SortDirection.desc)],
-      );
-      final order = OrderRank.neighborRank(
-        beforeOrder: last.items.firstOrNull?.order,
-        afterOrder: null,
+      final order = await appendOrderRank<Habit>(
+        _habitRepository,
+        siblings: CustomWhereFilter('deleted_date IS NULL', const []),
+        orderOf: (habit) => habit.order,
+        setOrder: (habit, order) => habit.order = order,
       );
       final habit = _newHabit(values, order);
       await beforeCommit();
