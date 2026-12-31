@@ -13,6 +13,7 @@ import 'package:whph/infrastructure/persistence/features/tasks/repositories/drif
 import 'package:whph/infrastructure/persistence/features/tasks/repositories/drift_task_time_record_repository.dart';
 import 'package:whph/infrastructure/persistence/features/tasks/repositories/task_repository/drift_task_repository.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_cascade_service.dart';
 import 'package:whph/infrastructure/persistence/shared/services/drift_application_transaction_service.dart';
 import 'package:whph/presentation/mcp/tools/task_status_tools.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_device_id_service.dart';
@@ -42,6 +43,7 @@ void main() {
       recurrenceService: _Recurrence(),
       mediator: Mediator(Pipeline()),
       deviceIds: TestDeviceIds(),
+      syncCascadeService: DriftSyncCascadeService(database),
     );
   });
 

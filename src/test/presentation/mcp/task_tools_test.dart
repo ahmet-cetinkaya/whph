@@ -21,6 +21,7 @@ import 'package:whph/infrastructure/persistence/features/tasks/repositories/drif
 import 'package:whph/infrastructure/persistence/features/tasks/repositories/drift_task_time_record_repository.dart';
 import 'package:whph/infrastructure/persistence/features/tasks/repositories/task_repository/drift_task_repository.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_cascade_service.dart';
 import 'package:whph/infrastructure/persistence/shared/services/drift_application_transaction_service.dart';
 import 'package:whph/presentation/mcp/tools/task_tools.dart';
 import 'package:whph/presentation/mcp/models/mcp_tool_arguments.dart';
@@ -88,6 +89,7 @@ void main() {
       recurrenceService: recurrence,
       mediator: mediator,
       deviceIds: TestDeviceIds(),
+      syncCascadeService: DriftSyncCascadeService(database),
     );
   });
 
@@ -211,6 +213,21 @@ void main() {
     expect(await tasks.getById(id), isNull);
   });
 
+  test('delete stamps the subtasks with the deleted task as their cause', () async {
+    await tasks.add(Task(id: 'root', createdDate: DateTime.now().toUtc(), title: 'Root'));
+    await tasks.add(Task(id: 'child', createdDate: DateTime.now().toUtc(), title: 'Child', parentTaskId: 'root'));
+    final root = (await tasks.getById('root'))!;
+
+    await actions.deleteTask(
+        id: 'root', expectedRevision: root.modifiedDate ?? root.createdDate, beforeCommit: () async {});
+
+    final child = await database
+        .customSelect('SELECT cause.pk AS pk FROM sync_row r JOIN sync_clock c ON c.key = r.id * 256 '
+            "JOIN sync_row cause ON cause.id = c.cause_row_id WHERE r.tbl_id = 1 AND r.pk = 'child'")
+        .get();
+    expect(child.map((row) => row.data['pk']), ['root']);
+  });
+
   test('update distinguishes omitted fields from explicit null and rejects stale revisions', () async {
     final created = DateTime.utc(2026, 9, 8, 10);
     await tasks.add(Task(
@@ -299,6 +316,7 @@ void main() {
       recurrenceService: recurrence,
       mediator: mediator,
       deviceIds: TestDeviceIds(),
+      syncCascadeService: DriftSyncCascadeService(database),
     );
 
     await expectLater(

@@ -16,6 +16,7 @@ import 'package:whph/core/domain/features/tasks/task.dart';
 import 'package:whph/core/domain/features/tasks/task_status.dart';
 import 'package:whph/core/domain/features/tasks/task_status_constants.dart';
 import 'package:whph/core/domain/features/tasks/task_tag.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_cascade_service.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_device_id_service.dart';
 
 typedef McpBeforeCommit = Future<void> Function();
@@ -60,7 +61,9 @@ final class McpTaskActions {
     required ITaskRecurrenceService recurrenceService,
     required Mediator mediator,
     required IDeviceIdService deviceIds,
-  })  : _transactions = transactions,
+    required ISyncCascadeService syncCascadeService,
+  })  : _syncCascadeService = syncCascadeService,
+        _transactions = transactions,
         _taskRepository = taskRepository,
         _taskStatusRepository = taskStatusRepository,
         _taskTagRepository = taskTagRepository,
@@ -81,6 +84,7 @@ final class McpTaskActions {
   final ITaskRecurrenceService _recurrenceService;
   final Mediator _mediator;
   final IDeviceIdService _deviceIds;
+  final ISyncCascadeService _syncCascadeService;
 
   Future<McpTaskMutationResult> createTask({
     required Task task,
@@ -179,7 +183,7 @@ final class McpTaskActions {
     await _transactions.run(() async {
       final task = await _requireTask(id, expectedRevision);
       await beforeCommit();
-      await _deleteTaskTree(task);
+      await _syncCascadeService.withCause('task_table', task.id, () => _deleteTaskTree(task));
     });
     _taskEvents.notifyTaskDeleted(id);
     return deletedAt;

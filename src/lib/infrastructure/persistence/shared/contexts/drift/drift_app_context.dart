@@ -56,6 +56,7 @@ import 'package:whph/infrastructure/persistence/shared/contexts/drift/database_b
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/migrations/migrations.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/restore_barrier_query_interceptor.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/sqlite_connection_setup.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_cascade_service.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_trigger_generator.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_trigger_installer.dart';
 
@@ -358,6 +359,7 @@ class AppDatabase extends _$AppDatabase {
               (await customSelect("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'sync_state'")
                       .get())
                   .isNotEmpty;
+          if (schemaHasSyncState) await DriftSyncCascadeService(this).clearLeftoverCause();
           final identityless = schemaHasSyncState
               ? await customSelect("SELECT 1 AS present FROM sync_state WHERE id = 'singleton' AND node_id IS NULL")
                   .get()
