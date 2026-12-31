@@ -20,8 +20,9 @@ const String lanSyncSubprotocol = 'whph-sync.1';
 /// WebSocket sub-protocol of a QR pairing handshake (Noise `XXpsk3`).
 const String lanPairingSubprotocol = 'whph-pair.1';
 
-/// Idle time after which a legacy text connection is closed.
-const Duration legacyIdleTimeout = Duration(minutes: 5);
+/// Time after which a connection without a sub-protocol is closed, however
+/// much it keeps sending.
+const Duration legacyConnectionLifetime = Duration(seconds: 30);
 
 const String _component = 'LanSyncServer';
 
@@ -40,6 +41,7 @@ class LanSyncServer implements ISyncServerControl {
   final bool Function(String address) _isAllowedSource;
   final Duration _firstFrameTimeout;
   final Duration _idleFrameTimeout;
+  final Duration _legacyLifetime;
   final Set<WebSocket> _sockets = {};
   HttpServer? _server;
 
@@ -53,6 +55,7 @@ class LanSyncServer implements ISyncServerControl {
     bool Function(String address)? isAllowedSource,
     Duration firstFrameTimeout = defaultFirstFrameTimeout,
     Duration idleFrameTimeout = defaultIdleFrameTimeout,
+    Duration legacyLifetime = legacyConnectionLifetime,
   })  : _host = host,
         _legacyResponder = LegacySyncResponder(
           presence: host.presence,
@@ -64,7 +67,8 @@ class LanSyncServer implements ISyncServerControl {
         _bindAddress = bindAddress ?? InternetAddress.anyIPv4,
         _isAllowedSource = isAllowedSource ?? NetworkUtils.isPrivateIP,
         _firstFrameTimeout = firstFrameTimeout,
-        _idleFrameTimeout = idleFrameTimeout;
+        _idleFrameTimeout = idleFrameTimeout,
+        _legacyLifetime = legacyLifetime;
 
   @override
   bool get isRunning => _server != null;
@@ -116,7 +120,9 @@ class LanSyncServer implements ISyncServerControl {
     if (protocol == lanPairingSubprotocol && !_pairingAdmitted(source)) {
       return _refuse(request, HttpStatus.tooManyRequests);
     }
-    if (!_limits.tryAdmit(source)) return _refuse(request, HttpStatus.serviceUnavailable);
+    final isLegacy = protocol == null;
+    final isAdmitted = isLegacy ? _limits.tryAdmitLegacy(source) : _limits.tryAdmit(source);
+    if (!isAdmitted) return _refuse(request, HttpStatus.serviceUnavailable);
     try {
       final socket = await WebSocketTransformer.upgrade(
         request,
@@ -134,7 +140,7 @@ class LanSyncServer implements ISyncServerControl {
     } on Object catch (error) {
       Logger.debug('LAN connection ended: ${error.runtimeType}', component: _component);
     } finally {
-      _limits.release(source);
+      isLegacy ? _limits.releaseLegacy(source) : _limits.release(source);
     }
   }
 
@@ -175,10 +181,9 @@ class LanSyncServer implements ISyncServerControl {
   Future<void> _serveLegacy(WebSocket socket, String source) async {
     var pending = Future<void>.value();
     final done = Completer<void>();
-    final idle = _IdleTimer(legacyIdleTimeout, () => socket.close(WebSocketStatus.normalClosure));
+    final lifetime = Timer(_legacyLifetime, () => socket.close(WebSocketStatus.normalClosure));
     socket.listen(
       (message) {
-        idle.touch();
         pending = pending.then((_) => _answerLegacy(socket, message, source));
       },
       onDone: () => unawaited(pending.whenComplete(_completeOnce(done))),
@@ -188,7 +193,7 @@ class LanSyncServer implements ISyncServerControl {
     try {
       await done.future;
     } finally {
-      idle.cancel();
+      lifetime.cancel();
     }
   }
 
@@ -197,23 +202,12 @@ class LanSyncServer implements ISyncServerControl {
   Future<void> _answerLegacy(WebSocket socket, Object? message, String source) async {
     if (message is! String) return socket.close(WebSocketStatus.unsupportedData);
     final reply = await _legacyResponder.handle(message, source: source);
-    if (reply != null && socket.readyState == WebSocket.open) socket.add(reply);
+    if (reply == null || socket.readyState != WebSocket.open) return;
+    try {
+      socket.add(reply);
+    } on StateError {
+      // `readyState` stays open for a while after this side closes the socket.
+      Logger.debug('LAN reply dropped: the connection is closing', component: _component);
+    }
   }
-}
-
-class _IdleTimer {
-  final Duration _limit;
-  final void Function() _onIdle;
-  Timer? _timer;
-
-  _IdleTimer(this._limit, this._onIdle) {
-    touch();
-  }
-
-  void touch() {
-    _timer?.cancel();
-    _timer = Timer(_limit, _onIdle);
-  }
-
-  void cancel() => _timer?.cancel();
 }
