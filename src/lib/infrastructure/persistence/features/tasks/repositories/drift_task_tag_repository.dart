@@ -87,6 +87,7 @@ class DriftTaskTagRepository extends DriftBaseRepository<TaskTag, String, TaskTa
               SELECT MAX(TOTAL(tr.duration), 0) as clamped
               FROM task_tag_table tt
               JOIN task_time_record_table tr ON tr.task_id = tt.task_id
+              JOIN task_table task ON task.id = tt.task_id AND task.deleted_date IS NULL
               WHERE tt.tag_id = t.id
               AND tt.deleted_date IS NULL
               AND tr.created_date BETWEEN ? AND ?

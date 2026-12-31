@@ -593,6 +593,15 @@ tasks:
     your_tasks:
       description: Nastavte konkrétní čas pro každý den v týdnu
       title: Vaše úkoly
+  trash:
+    empty: "Koš je prázdný"
+    load_error: "Koš se nepodařilo načíst"
+    old_notice: "Toto bylo smazáno starší verzí, takže něco může chybět nebo to bylo odstraněno zvlášť."
+    restore: "Obnovit"
+    restore_error: "Obnovení se nezdařilo. Koš se nezměnil."
+    retry: "Zkusit znovu"
+    subtasks: "Podúkoly a opakování: {count}"
+    title: "Koš"
   validation:
     deadline_cannot_be_before_planned: Datum splatnosti musí být po plánovaném datu
     deadline_time_invalid: Prosím zadejte platný čas splatnosti

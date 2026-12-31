@@ -509,6 +509,15 @@ tasks:
     your_tasks:
       description: Ställ in en specifik tid för varje dag i veckan
       title: Dina Uppgifter
+  trash:
+    empty: "Papperskorgen är tom"
+    load_error: "Papperskorgen kunde inte läsas in"
+    old_notice: "Detta togs bort av en äldre version, så något kan saknas eller ha tagits bort separat."
+    restore: "Återställ"
+    restore_error: "Återställningen misslyckades. Papperskorgen är oförändrad."
+    retry: "Försök igen"
+    subtasks: "Deluppgifter och upprepningar: {count}"
+    title: "Papperskorg"
   validation:
     deadline_cannot_be_before_planned: Deadline datum måste vara efter planerat datum
     deadline_time_invalid: Deadline tid är ogiltig

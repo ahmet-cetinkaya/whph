@@ -465,7 +465,9 @@ class DriftTaskRepository extends DriftBaseRepository<Task, String, TaskTable> i
         conditions.add('task_table.parent_task_id = ?');
         variables.add(Variable.withString(f.parentTaskId!));
       } else {
-        conditions.add('task_table.parent_task_id IS NULL');
+        // Top level: no live parent, so a task whose parent is deleted stays visible.
+        conditions.add('NOT EXISTS (SELECT 1 FROM task_table parent '
+            'WHERE parent.id = task_table.parent_task_id AND parent.deleted_date IS NULL)');
       }
     }
 
@@ -628,7 +630,7 @@ class DriftTaskRepository extends DriftBaseRepository<Task, String, TaskTable> i
 
     // 3. Batch Fetch Subtasks
     final subtasksQuery = database.customSelect(
-      'SELECT * FROM ${table.actualTableName} WHERE parent_task_id IN (${taskIds.map((_) => '?').join(',')}) AND deleted_date IS NULL',
+      '${TaskQueryBuilder.selectClauseWithDuration} WHERE parent_task_id IN (${taskIds.map((_) => '?').join(',')}) AND deleted_date IS NULL',
       variables: taskIds.map((e) => Variable.withString(e)).toList(),
       readsFrom: {table},
     );

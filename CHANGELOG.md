@@ -9,6 +9,7 @@ and this project adheres to
 ## [Unreleased]
 
 ### Added
+- Added a Trash for tasks (Tasks menu): see deleted tasks and restore them with their subtasks, tags and logged time, including ones deleted by earlier versions
 - Added Undo after deleting a task: for 10 seconds you can bring it back with its subtasks, tags and logged time
 
 ### Changed

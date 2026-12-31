@@ -517,6 +517,15 @@ tasks:
     your_tasks:
       description: Setați o oră specifică pentru fiecare zi a săptămânii
       title: Sarcinile Tale
+  trash:
+    empty: "Coșul este gol"
+    load_error: "Coșul nu a putut fi încărcat"
+    old_notice: "Acesta a fost șters de o versiune mai veche, așa că ceva poate lipsi sau a fost eliminat separat."
+    restore: "Restaurează"
+    restore_error: "Restaurarea a eșuat. Coșul este neschimbat."
+    retry: "Încearcă din nou"
+    subtasks: "Subsarcini și repetări: {count}"
+    title: "Coș de gunoi"
   validation:
     deadline_cannot_be_before_planned: Data limită trebuie să fie după data planificată
     deadline_time_invalid: Ora termenului limită este invalidă

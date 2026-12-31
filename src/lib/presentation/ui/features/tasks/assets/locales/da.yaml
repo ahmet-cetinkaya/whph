@@ -595,6 +595,15 @@ tasks:
     your_tasks:
       description: Indstil et specifikt tidspunkt for hver dag i ugen
       title: Dine opgaver
+  trash:
+    empty: "Papirkurven er tom"
+    load_error: "Papirkurven kunne ikke indlæses"
+    old_notice: "Dette blev slettet af en ældre version, så noget kan mangle eller være fjernet separat."
+    restore: "Gendan"
+    restore_error: "Gendannelsen mislykkedes. Papirkurven er uændret."
+    retry: "Prøv igen"
+    subtasks: "Underopgaver og gentagelser: {count}"
+    title: "Papirkurv"
   validation:
     deadline_cannot_be_before_planned: Frist skal være efter den planlagte dato
     deadline_time_invalid: Indtast gyldig fristtid

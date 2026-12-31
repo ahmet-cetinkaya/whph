@@ -1,3 +1,5 @@
+import 'package:whph/core/application/features/tasks/services/abstraction/i_task_trash_repository.dart';
+import 'package:whph/infrastructure/persistence/features/tasks/repositories/drift_task_trash_repository.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_ignore_rule_repository.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_tag_repository.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_tag_rule_repository.dart';
@@ -76,6 +78,7 @@ void registerPersistence(IContainer container) {
   container.registerSingleton<ITagRepository>((_) => DriftTagRepository());
   container.registerSingleton<ITagTagRepository>((_) => DriftTagTagRepository());
   container.registerSingleton<ITaskRepository>((_) => DriftTaskRepository());
+  container.registerSingleton<ITaskTrashRepository>((_) => DriftTaskTrashRepository());
   container.registerSingleton<ITaskStatusRepository>((_) => DriftTaskStatusRepository());
   container.registerSingleton<ITaskTagRepository>((_) => DriftTaskTagRepository());
   container.registerSingleton<ITaskTimeRecordRepository>((_) => DriftTaskTimeRecordRepository());

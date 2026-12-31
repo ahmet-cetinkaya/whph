@@ -11,6 +11,8 @@ import 'package:whph/presentation/ui/features/tasks/components/task_add_floating
 import 'package:whph/presentation/ui/features/tasks/components/tasks_list.dart';
 import 'package:whph/presentation/ui/features/tasks/models/task_view_mode.dart';
 import 'package:whph/presentation/ui/features/tasks/pages/task_details_page.dart';
+import 'package:whph/presentation/ui/features/tasks/pages/task_trash_page.dart';
+import 'package:whph/presentation/ui/shared/constants/app_theme.dart';
 import 'package:whph/presentation/ui/shared/enums/pagination_mode.dart';
 import 'package:whph/presentation/ui/shared/components/loading_overlay.dart';
 import 'package:whph/presentation/ui/shared/components/responsive_scaffold_layout.dart';
@@ -149,6 +151,14 @@ class _TasksPageState extends State<TasksPage> with AutomaticKeepAliveClientMixi
       // Don't call setState - let TaskList handle its own refresh
     }
   }
+
+  static const String _trashMenuValue = 'trash';
+
+  Future<void> _openTrash() => ResponsiveDialogHelper.showResponsiveDialog<void>(
+        context: context,
+        child: const TaskTrashPage(),
+        size: DialogSize.max,
+      );
 
   Future<void> _openDetails(String taskId) async {
     await ResponsiveDialogHelper.showResponsiveDialog(
@@ -411,6 +421,21 @@ class _TasksPageState extends State<TasksPage> with AutomaticKeepAliveClientMixi
               helpTitleKey: TaskTranslationKeys.tasksHelpTitle,
               helpMarkdownContentKey: TaskTranslationKeys.tasksHelpContent,
               onStartTour: _startIndividualTour,
+              additionalMenuItems: [
+                PopupMenuItem<String>(
+                  value: _trashMenuValue,
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.primary),
+                      const SizedBox(width: AppTheme.sizeSmall),
+                      Text(_translationService.translate(TaskTranslationKeys.trashTitle)),
+                    ],
+                  ),
+                ),
+              ],
+              onMenuItemSelected: (value) {
+                if (value == _trashMenuValue) unawaited(_openTrash());
+              },
             ),
           ],
         ),

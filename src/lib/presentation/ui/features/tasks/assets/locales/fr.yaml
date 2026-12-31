@@ -601,6 +601,15 @@ tasks:
     your_tasks:
       description: Définir une heure spécifique pour chaque jour de la semaine
       title: Vos tâches
+  trash:
+    empty: "La corbeille est vide"
+    load_error: "Impossible de charger la corbeille"
+    old_notice: "Ceci a été supprimé par une ancienne version : des éléments peuvent manquer ou avoir été retirés séparément."
+    restore: "Restaurer"
+    restore_error: "La restauration a échoué. La corbeille est inchangée."
+    retry: "Réessayer"
+    subtasks: "Sous-tâches et répétitions : {count}"
+    title: "Corbeille"
   validation:
     deadline_cannot_be_before_planned:
       La date d'échéance doit être postérieure à

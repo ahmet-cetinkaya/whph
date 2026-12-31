@@ -343,7 +343,7 @@ class TaskRecurrenceService implements ITaskRecurrenceService {
   }
 
   /// Assumed to be running under a lock for the parentId.
-  Future<String> _createNextRecurrenceInstanceInternal(Task task, Mediator mediator) async {
+  Future<String?> _createNextRecurrenceInstanceInternal(Task task, Mediator mediator) async {
     final parentId = task.recurrenceParentId ?? task.id;
 
     try {
@@ -354,7 +354,7 @@ class TaskRecurrenceService implements ITaskRecurrenceService {
         throw StateError('Task is no longer completed');
       }
 
-      final nextDates = _calculateNextDates(task);
+      var nextDates = _calculateNextDates(task);
 
       // Prevent data corruption from invalid recurrence calculations
       final plannedDate = nextDates.plannedDate;
@@ -370,21 +370,28 @@ class TaskRecurrenceService implements ITaskRecurrenceService {
         );
       }
 
-      final taskTags = await _getTaskTags(task.id, mediator);
-
       // D5: the occurrence id is deterministic (root + planned day), so the
       // duplicate check is an id lookup - no fuzzy recurrence scan.
-      final occurrenceId = syncIdentityId(identityKindRecurringTask, [
-        parentId,
-        nextDates.plannedDate.toUtc().toIso8601String().substring(0, 10),
-      ]);
-      if (occurrenceId != task.id) {
-        final existing = await _taskRepository.getById(occurrenceId);
-        if (existing != null) {
-          _logger.info('TaskRecurrenceService: Deterministic occurrence $occurrenceId exists for parent $parentId');
-          return occurrenceId;
-        }
+      var occurrenceId = _occurrenceId(parentId, nextDates.plannedDate);
+      var existing = occurrenceId == task.id ? null : await _findOccurrence(occurrenceId);
+      // A deleted occurrence stays deleted: the series moves on to its next date (FR-008).
+      while (existing != null && existing.isDeleted) {
+        final anchor =
+            task.plannedDate == null ? nextDates.deadlineDate ?? nextDates.plannedDate : nextDates.plannedDate;
+        nextDates = _calculateNextDates(task, after: anchor);
+        final nextAnchor =
+            task.plannedDate == null ? nextDates.deadlineDate ?? nextDates.plannedDate : nextDates.plannedDate;
+        final endDate = task.recurrenceEndDate;
+        if (!nextAnchor.isAfter(anchor) || (endDate != null && nextAnchor.isAfter(endDate))) return null;
+        occurrenceId = _occurrenceId(parentId, nextDates.plannedDate);
+        existing = await _findOccurrence(occurrenceId);
       }
+      if (existing != null) {
+        _logger.info('TaskRecurrenceService: Deterministic occurrence $occurrenceId exists for parent $parentId');
+        return occurrenceId;
+      }
+
+      final taskTags = await _getTaskTags(task.id, mediator);
 
       final nextRecurrenceCount = _calculateNextRecurrenceCount(task);
       final saveCommand =
@@ -458,7 +465,13 @@ class TaskRecurrenceService implements ITaskRecurrenceService {
     }
   }
 
-  ({DateTime plannedDate, DateTime? deadlineDate}) _calculateNextDates(Task task) {
+  String _occurrenceId(String parentId, DateTime plannedDate) =>
+      syncIdentityId(identityKindRecurringTask, [parentId, plannedDate.toUtc().toIso8601String().substring(0, 10)]);
+
+  Future<Task?> _findOccurrence(String occurrenceId) => _taskRepository.getById(occurrenceId, includeDeleted: true);
+
+  /// The dates after [after], by default after the date the task itself recurs from.
+  ({DateTime plannedDate, DateTime? deadlineDate}) _calculateNextDates(Task task, {DateTime? after}) {
     try {
       Duration? originalOffset;
 
@@ -491,7 +504,7 @@ class TaskRecurrenceService implements ITaskRecurrenceService {
       }
 
       // Calculate next recurrence for primary date
-      final nextAnchorDate = calculateNextRecurrenceDate(task, recurrenceBaseDate);
+      final nextAnchorDate = calculateNextRecurrenceDate(task, after ?? recurrenceBaseDate);
 
       // Reconstruct calculated dates based on what components originally existed
       if (task.plannedDate != null) {

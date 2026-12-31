@@ -597,6 +597,15 @@ tasks:
     your_tasks:
       description: Imposta un orario specifico per ogni giorno della settimana
       title: Le tue attività
+  trash:
+    empty: "Il cestino è vuoto"
+    load_error: "Impossibile caricare il cestino"
+    old_notice: "Questo è stato eliminato da una versione precedente: qualcosa potrebbe mancare o essere stato rimosso separatamente."
+    restore: "Ripristina"
+    restore_error: "Ripristino non riuscito. Il cestino è invariato."
+    retry: "Riprova"
+    subtasks: "Sottoattività e ripetizioni: {count}"
+    title: "Cestino"
   validation:
     deadline_cannot_be_before_planned:
       La data di scadenza deve essere successiva

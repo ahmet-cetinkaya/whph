@@ -514,6 +514,15 @@ tasks:
     your_tasks:
       description: Definir um horário específico para cada dia da semana
       title: Suas Tarefas
+  trash:
+    empty: "A lixeira está vazia"
+    load_error: "Não foi possível carregar a lixeira"
+    old_notice: "Isto foi excluído por uma versão antiga, por isso algo pode estar faltando ou ter sido removido à parte."
+    restore: "Restaurar"
+    restore_error: "Falha ao restaurar. A lixeira não mudou."
+    retry: "Tentar novamente"
+    subtasks: "Subtarefas e repetições: {count}"
+    title: "Lixeira"
   validation:
     deadline_cannot_be_before_planned: A data limite deve ser posterior à data planejada
     deadline_time_invalid: Hora limite inválida

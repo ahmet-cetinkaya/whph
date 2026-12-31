@@ -547,6 +547,15 @@ tasks:
     your_tasks:
       description: 为一周的每一天设置特定时间
       title: 您的任务
+  trash:
+    empty: "回收站为空"
+    load_error: "无法加载回收站"
+    old_notice: "此项是由旧版本删除的，因此可能有内容缺失或已被单独删除。"
+    restore: "恢复"
+    restore_error: "恢复失败。回收站没有变化。"
+    retry: "重试"
+    subtasks: "子任务和重复任务：{count}"
+    title: "回收站"
   validation:
     deadline_cannot_be_before_planned: 截止日期必须在计划日期之后
     deadline_time_invalid: 截止时间无效

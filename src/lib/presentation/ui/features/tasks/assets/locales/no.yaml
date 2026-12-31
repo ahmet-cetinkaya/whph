@@ -513,6 +513,15 @@ tasks:
     your_tasks:
       description: Sett en spesifikk tid for hver dag i uken
       title: Dine oppgaver
+  trash:
+    empty: "Papirkurven er tom"
+    load_error: "Kunne ikke laste papirkurven"
+    old_notice: "Dette ble slettet av en eldre versjon, så noe kan mangle eller være fjernet separat."
+    restore: "Gjenopprett"
+    restore_error: "Gjenopprettingen mislyktes. Papirkurven er uendret."
+    retry: "Prøv igjen"
+    subtasks: "Underoppgaver og gjentakelser: {count}"
+    title: "Papirkurv"
   validation:
     deadline_cannot_be_before_planned: Fristen må være etter den planlagte datoen
     deadline_time_invalid: Frist tidspunkt er ugyldig

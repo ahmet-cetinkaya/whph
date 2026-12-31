@@ -521,6 +521,15 @@ tasks:
         see details, mark as complete, edit information, or delete. Stay organized
         and track your progress.
       title: Your Tasks
+  trash:
+    empty: "The Trash is empty"
+    load_error: "The Trash could not be loaded"
+    old_notice: "This was deleted by an older version, so something may be missing or may have been removed separately."
+    restore: "Restore"
+    restore_error: "Restore failed. The Trash is unchanged."
+    retry: "Try again"
+    subtasks: "Subtasks and occurrences: {count}"
+    title: "Trash"
   validation:
     deadline_cannot_be_before_planned:
       Deadline must be scheduled after the planned

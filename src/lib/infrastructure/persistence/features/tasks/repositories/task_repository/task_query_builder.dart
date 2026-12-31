@@ -1,3 +1,4 @@
+import 'package:whph/core/domain/features/tasks/task_status_constants.dart';
 import 'package:drift/drift.dart';
 import 'package:acore/acore.dart' show CustomOrder, SortDirection;
 import 'package:whph/core/application/shared/utils/validation_utils.dart';
@@ -20,7 +21,12 @@ class TaskQueryBuilder {
       task_table.deadline_date,
       task_table.estimated_time,
       task_table.completed_at,
-      task_table.status_id,
+      CASE
+        WHEN task_table.status_id IN (SELECT id FROM task_status_table WHERE deleted_date IS NOT NULL)
+          THEN CASE WHEN task_table.completed_at IS NULL
+            THEN '${TaskStatusConstants.todoId}' ELSE '${TaskStatusConstants.doneId}' END
+        ELSE task_table.status_id
+      END AS status_id,
       task_table.created_date,
       task_table.modified_date,
       task_table.deleted_date,
@@ -64,13 +70,13 @@ class TaskQueryBuilder {
           WHEN task_table.status_id IS NULL THEN 0
           WHEN task_table.status_id = 'task-status-builtin-todo' THEN 0
           WHEN task_table.status_id = 'task-status-builtin-done' THEN 9999
-          ELSE (
+          ELSE COALESCE((
             SELECT COALESCE(ss."order", 1000)
             FROM task_status_table ss
             WHERE ss.id = task_table.status_id
             AND ss.deleted_date IS NULL
             LIMIT 1
-          )
+          ), CASE WHEN task_table.completed_at IS NULL THEN 0 ELSE 9999 END)
         END ${order.direction == SortDirection.asc ? 'ASC' : 'DESC'}, task_table.id ${order.direction == SortDirection.asc ? 'ASC' : 'DESC'}''';
       }
       if (order.field == 'tag') {
@@ -83,6 +89,7 @@ class TaskQueryBuilder {
             INNER JOIN tag_table t ON tt.tag_id = t.id 
             WHERE tt.task_id = task_table.id 
             AND tt.deleted_date IS NULL
+            AND t.deleted_date IS NULL
             ORDER BY tt.tag_order ASC, t.name COLLATE NOCASE ASC 
             LIMIT 1
           )''';
@@ -113,6 +120,7 @@ class TaskQueryBuilder {
               INNER JOIN tag_table t ON tt.tag_id = t.id 
               WHERE tt.task_id = task_table.id 
               AND tt.deleted_date IS NULL
+              AND t.deleted_date IS NULL
               ORDER BY tt.tag_order ASC, t.name COLLATE NOCASE ASC 
               LIMIT 1
             )''';
@@ -357,8 +365,8 @@ class TaskQueryBuilder {
     }
 
     if (filterNoTags) {
-      conditions
-          .add('(SELECT COUNT(*) FROM task_tag_table WHERE task_id = task_table.id AND deleted_date IS NULL) = 0');
+      conditions.add('(SELECT COUNT(*) FROM task_tag_table WHERE task_id = task_table.id AND deleted_date IS NULL '
+          'AND tag_id IN (SELECT id FROM tag_table WHERE deleted_date IS NULL)) = 0');
     }
 
     if (conditions.isEmpty) {

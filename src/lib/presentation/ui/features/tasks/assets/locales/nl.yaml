@@ -515,6 +515,15 @@ tasks:
     your_tasks:
       description: Stel een specifieke tijd in voor elke dag van de week
       title: Jouw taken
+  trash:
+    empty: "De prullenbak is leeg"
+    load_error: "De prullenbak kon niet worden geladen"
+    old_notice: "Dit is met een oudere versie verwijderd, dus er kan iets ontbreken of apart zijn verwijderd."
+    restore: "Herstellen"
+    restore_error: "Herstellen mislukt. De prullenbak is niet gewijzigd."
+    retry: "Opnieuw proberen"
+    subtasks: "Subtaken en herhalingen: {count}"
+    title: "Prullenbak"
   validation:
     deadline_cannot_be_before_planned: Deadline moet na de geplande datum zijn
     deadline_time_invalid: Deadline tijd is ongeldig

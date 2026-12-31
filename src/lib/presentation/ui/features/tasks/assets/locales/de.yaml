@@ -597,6 +597,15 @@ tasks:
     your_tasks:
       description: Legen Sie eine bestimmte Zeit für jeden Wochentag fest
       title: Ihre Aufgaben
+  trash:
+    empty: "Der Papierkorb ist leer"
+    load_error: "Der Papierkorb konnte nicht geladen werden"
+    old_notice: "Dies wurde mit einer älteren Version gelöscht. Es kann etwas fehlen oder separat entfernt worden sein."
+    restore: "Wiederherstellen"
+    restore_error: "Wiederherstellen fehlgeschlagen. Der Papierkorb ist unverändert."
+    retry: "Erneut versuchen"
+    subtasks: "Unteraufgaben und Wiederholungen: {count}"
+    title: "Papierkorb"
   validation:
     deadline_cannot_be_before_planned:
       Das Fälligkeitsdatum darf nicht vor dem geplanten

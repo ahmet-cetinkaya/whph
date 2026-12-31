@@ -593,6 +593,15 @@ tasks:
     your_tasks:
       description: Ustaw konkretną godzinę dla każdego dnia tygodnia
       title: Twoje zadania
+  trash:
+    empty: "Kosz jest pusty"
+    load_error: "Nie udało się wczytać kosza"
+    old_notice: "To usunięto w starszej wersji, więc czegoś może brakować lub zostało usunięte osobno."
+    restore: "Przywróć"
+    restore_error: "Przywracanie nie powiodło się. Kosz się nie zmienił."
+    retry: "Spróbuj ponownie"
+    subtasks: "Podzadania i powtórzenia: {count}"
+    title: "Kosz"
   validation:
     deadline_cannot_be_before_planned: Data terminu musi być późniejsza niż data planowana
     deadline_time_invalid: Nieprawidłowy czas terminu
