@@ -13,7 +13,6 @@ import 'package:whph/infrastructure/shared/features/sync/lan_connection_limits.d
 import 'package:whph/infrastructure/shared/features/sync/lan_sync_client.dart';
 import 'package:whph/infrastructure/shared/features/sync/lan_sync_server.dart';
 import 'package:whph/infrastructure/shared/features/sync/pairing_rate_limiter.dart';
-import 'package:whph/infrastructure/shared/features/sync/web_socket_sync_transport.dart';
 import 'package:whph_sync_core/whph_sync_core.dart';
 
 import 'drift_session_test_support.dart';
@@ -38,7 +37,7 @@ void main() {
       {LanConnectionLimits? limits,
       PairingRateLimiter? pairingLimiter,
       bool Function(String address)? isAllowedSource,
-      Duration firstFrameTimeout = defaultFirstFrameTimeout,
+      Duration handshakeDeadline = lanHandshakeDeadline,
       Duration legacyLifetime = legacyConnectionLifetime}) async {
     final server = LanSyncServer(
       host: host,
@@ -47,7 +46,7 @@ void main() {
       limits: limits,
       pairingLimiter: pairingLimiter,
       isAllowedSource: isAllowedSource,
-      firstFrameTimeout: firstFrameTimeout,
+      handshakeDeadline: handshakeDeadline,
       legacyLifetime: legacyLifetime,
     );
     expect(await server.start(), isTrue);
@@ -198,9 +197,9 @@ void main() {
       expect(response.statusCode, HttpStatus.forbidden);
     });
 
-    test('a connection that sends no handshake is closed after the first-frame timeout', () async {
+    test('a connection that sends no handshake is closed at the handshake deadline', () async {
       final (_, b, _) = await pairedDevices();
-      final server = await startServer(DeviceHost(b), firstFrameTimeout: _shortTimeout);
+      final server = await startServer(DeviceHost(b), handshakeDeadline: _shortTimeout);
       final socket = await WebSocket.connect('ws://$_loopback:${server.port}', protocols: [lanSyncSubprotocol]);
 
       final closedByServer = Completer<void>();
@@ -208,6 +207,165 @@ void main() {
       await closedByServer.future.timeout(const Duration(seconds: 5));
 
       expect(socket.closeCode, isNotNull);
+    });
+  });
+
+  group('stalled handshakes', () {
+    /// Opens a connection from its own loopback address and reports its end.
+    Future<({WebSocket socket, Future<void> closed})> connectFrom(String address, int port,
+        {String? protocol = lanSyncSubprotocol}) async {
+      final client = HttpClient()
+        ..connectionFactory =
+            (uri, _, __) => Socket.startConnect(uri.host, uri.port, sourceAddress: InternetAddress(address));
+      addTearDown(() => client.close(force: true));
+      final socket = await WebSocket.connect('ws://$_loopback:$port',
+          protocols: protocol == null ? null : [protocol], customClient: client);
+      return (socket: socket, closed: socket.drain<void>());
+    }
+
+    Future<bool> endsWithin(Future<void> closed, Duration duration) =>
+        closed.then((_) => true).timeout(duration, onTimeout: () => false);
+
+    Future<SessionResult> sync(SyncDevice from, SyncDevice to, int port) => const LanSyncClient().runSession(
+          _loopback,
+          (transport) => from.initiate(transport, peerMemberId: to.memberId),
+          port: port,
+        );
+
+    Future<void> readForever(ISyncTransport transport, String source) async {
+      while (true) {
+        await transport.receive();
+      }
+    }
+
+    test('a connection that stops after message 1 is closed at the handshake deadline', () async {
+      final (_, b, _) = await pairedDevices();
+      final server = await startServer(DeviceHost(b), handshakeDeadline: _shortTimeout);
+      final stalled = await connectFrom(_loopback, server.port!);
+
+      stalled.socket.add(Uint8List(32)..[0] = 9);
+
+      expect(await endsWithin(stalled.closed, const Duration(seconds: 5)), isTrue);
+    });
+
+    for (final protocol in [lanSyncSubprotocol, lanPairingSubprotocol]) {
+      test('a paired device syncs although stalled $protocol connections hold every slot', () async {
+        final (a, b, _) = await pairedDevices();
+        var now = DateTime(2026);
+        final server = await startServer(
+          DeviceHost(b)..onPair = readForever,
+          pairingLimiter: PairingRateLimiter(now: () => now = now.add(pairingMinInterval)),
+        );
+        final stalled = [
+          for (var i = 0; i < lanMaxConcurrentConnections; i++)
+            await connectFrom('127.0.0.${2 + i ~/ lanMaxConnectionsPerSource}', server.port!, protocol: protocol),
+        ];
+
+        expect(await sync(a, b, server.port!), isA<SessionComplete>());
+
+        expect(await endsWithin(stalled.first.closed, const Duration(seconds: 2)), isTrue);
+        expect(await endsWithin(stalled[1].closed, _shortTimeout), isFalse);
+      });
+    }
+
+    test('connections without a sub-protocol and stalled ones together leave room for a paired device', () async {
+      final (a, b, _) = await pairedDevices();
+      final server = await startServer(DeviceHost(b));
+      for (final address in ['127.0.0.2', '127.0.0.2', '127.0.0.3']) {
+        await connectFrom(address, server.port!, protocol: null);
+      }
+      for (var i = 0; i < lanMaxConcurrentConnections - lanMaxLegacyConnections; i++) {
+        await connectFrom(i.isOdd ? '127.0.0.2' : '127.0.0.3', server.port!);
+      }
+
+      expect(await sync(a, b, server.port!), isA<SessionComplete>());
+    });
+
+    for (final (framesRead, isKept) in [(3, true), (1, false)]) {
+      test('a connection that sent 3 frames, $framesRead of them read, ${isKept ? 'keeps' : 'loses'} its slot',
+          () async {
+        final (_, b, _) = await pairedDevices();
+        final read = Completer<void>();
+        final server = await startServer(
+          DeviceHost(b)
+            ..onPair = (transport, _) async {
+              for (var i = 0; i < framesRead; i++) {
+                await transport.receive();
+              }
+              if (!read.isCompleted) read.complete();
+              await Completer<void>().future;
+            },
+          limits: LanConnectionLimits(maxTotal: 1),
+        );
+        final first = await connectFrom('127.0.0.2', server.port!, protocol: lanPairingSubprotocol);
+        for (var i = 0; i < 3; i++) {
+          first.socket.add(Uint8List(1));
+        }
+        await read.future;
+
+        final second = connectFrom('127.0.0.3', server.port!);
+
+        if (isKept) {
+          await expectLater(second, throwsA(isA<WebSocketException>()));
+        } else {
+          await second;
+        }
+        expect(await endsWithin(first.closed, _shortTimeout), !isKept);
+      });
+    }
+
+    test('a handshake with a late message 3 inside the deadline succeeds', () async {
+      final (a, b, _) = await pairedDevices();
+      final server = await startServer(DeviceHost(b), handshakeDeadline: const Duration(seconds: 3));
+
+      final result = await const LanSyncClient().runSession(
+        _loopback,
+        (transport) => a.initiate(_LateSecondFrame(transport, _shortTimeout), peerMemberId: b.memberId),
+        port: server.port!,
+      );
+
+      expect(result, isA<SessionComplete>());
+    });
+
+    test('the oldest pending connection of the address with the most gives way', () {
+      final limits = LanConnectionLimits(maxTotal: 3);
+      final closed = <String>[];
+      LanPendingConnection admit(String source, String name) =>
+          limits.tryAdmitPending(source)!..closeWith(() => closed.add(name));
+      admit('10.0.0.1', 'single');
+      admit('10.0.0.2', 'older');
+      admit('10.0.0.2', 'newer');
+
+      admit('10.0.0.3', 'newcomer');
+
+      expect(closed, ['older']);
+      expect(limits.activeCount, 3);
+    });
+
+    test('nothing gives way to an address with a pending connection, or when none is pending', () {
+      final limits = LanConnectionLimits(maxTotal: 2);
+      final first = limits.tryAdmitPending('10.0.0.1')!;
+      final second = limits.tryAdmitPending('10.0.0.2')!;
+      expect(limits.tryAdmitPending('10.0.0.1'), isNull);
+
+      limits
+        ..keep(first)
+        ..keep(second);
+
+      expect(limits.tryAdmitPending('10.0.0.3'), isNull);
+    });
+
+    test('a connection that gave way before it could be closed is closed then, and frees its slot once', () {
+      final limits = LanConnectionLimits(maxTotal: 1);
+      final first = limits.tryAdmitPending('10.0.0.1')!;
+      limits.tryAdmitPending('10.0.0.2');
+      var isClosed = false;
+
+      first.closeWith(() => isClosed = true);
+      limits.releasePending(first);
+
+      expect(isClosed, isTrue);
+      expect(limits.activeCount, 1);
     });
   });
 
@@ -348,4 +506,28 @@ Future<CapturedStreams> _captureTestOnlyPlaintext(List<String> markers) async {
   await proxy.stop();
   await sink.close(force: true);
   return proxy.captured;
+}
+
+/// Holds the second frame back, which for the initiator is Noise message 3.
+class _LateSecondFrame implements ISyncTransport {
+  final ISyncTransport _inner;
+  final Duration _delay;
+  int _sent = 0;
+
+  _LateSecondFrame(this._inner, this._delay);
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<void> send(Uint8List frame) async {
+    if (++_sent == 2) await Future<void>.delayed(_delay);
+    await _inner.send(frame);
+  }
+
+  @override
+  Future<Uint8List> receive() => _inner.receive();
+
+  @override
+  Future<void> close() => _inner.close();
 }
