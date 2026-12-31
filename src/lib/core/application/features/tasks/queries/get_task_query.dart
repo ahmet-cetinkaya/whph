@@ -1,3 +1,5 @@
+import 'package:whph/core/application/features/tasks/services/abstraction/i_task_status_repository.dart';
+import 'package:whph/core/domain/features/tasks/task_status_constants.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
 import 'package:acore/acore.dart';
@@ -52,12 +54,15 @@ class GetTaskQueryResponse extends Task {
 class GetTaskQueryHandler implements IRequestHandler<GetTaskQuery, GetTaskQueryResponse> {
   final ITaskRepository _taskRepository;
   final ITaskTimeRecordRepository _taskTimeRecordRepository;
+  final ITaskStatusRepository? _taskStatusRepository;
 
   GetTaskQueryHandler({
     required ITaskRepository taskRepository,
     required ITaskTimeRecordRepository taskTimeRecordRepository,
+    ITaskStatusRepository? taskStatusRepository,
   })  : _taskRepository = taskRepository,
-        _taskTimeRecordRepository = taskTimeRecordRepository;
+        _taskTimeRecordRepository = taskTimeRecordRepository,
+        _taskStatusRepository = taskStatusRepository;
 
   @override
   Future<GetTaskQueryResponse> call(GetTaskQuery request) async {
@@ -103,7 +108,7 @@ class GetTaskQueryHandler implements IRequestHandler<GetTaskQuery, GetTaskQueryR
       plannedDateReminderCustomOffset: task.plannedDateReminderCustomOffset,
       deadlineDateReminderTime: task.deadlineDateReminderTime,
       deadlineDateReminderCustomOffset: task.deadlineDateReminderCustomOffset,
-      statusId: task.statusId,
+      statusId: await _shownStatusId(task),
       recurrenceType: task.recurrenceType,
       recurrenceInterval: task.recurrenceInterval,
       recurrenceDaysString: task.recurrenceDaysString,
@@ -114,5 +119,14 @@ class GetTaskQueryHandler implements IRequestHandler<GetTaskQuery, GetTaskQueryR
       recurrenceConfiguration: task.recurrenceConfiguration,
       deletedDate: task.deletedDate,
     );
+  }
+
+  /// A deleted custom status shows as the built-in one that matches completion (FR-017).
+  Future<String?> _shownStatusId(Task task) async {
+    final statusId = task.statusId;
+    if (statusId == null) return null;
+    final status = await _taskStatusRepository?.getById(statusId, includeDeleted: true);
+    if (status == null || !status.isDeleted) return statusId;
+    return task.isCompleted ? TaskStatusConstants.doneId : TaskStatusConstants.todoId;
   }
 }

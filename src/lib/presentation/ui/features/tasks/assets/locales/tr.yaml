@@ -552,6 +552,15 @@ tasks:
     your_tasks:
       description: Haftanın her günü için belirli bir saat ayarlayın
       title: Görevleriniz
+  trash:
+    empty: "Çöp Kutusu boş"
+    load_error: "Çöp Kutusu yüklenemedi"
+    old_notice: "Bu, eski bir sürümle silinmiş; bir şeyler eksik olabilir veya ayrıca kaldırılmış olabilir."
+    restore: "Geri yükle"
+    restore_error: "Geri yüklenemedi. Çöp Kutusu değişmedi."
+    retry: "Tekrar dene"
+    subtasks: "Alt görevler ve tekrarlar: {count}"
+    title: "Çöp Kutusu"
   validation:
     deadline_cannot_be_before_planned: Son tarih planlanan tarihten sonra olmalıdır
     deadline_time_invalid: Son tarih zamanı geçersiz

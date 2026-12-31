@@ -596,6 +596,15 @@ tasks:
     your_tasks:
       description: Establezca una hora específica para cada día de la semana
       title: Tus tareas
+  trash:
+    empty: "La papelera está vacía"
+    load_error: "No se pudo cargar la papelera"
+    old_notice: "Esto se eliminó con una versión anterior, así que puede faltar algo o haberse quitado por separado."
+    restore: "Restaurar"
+    restore_error: "No se pudo restaurar. La papelera no ha cambiado."
+    retry: "Reintentar"
+    subtasks: "Subtareas y repeticiones: {count}"
+    title: "Papelera"
   validation:
     deadline_cannot_be_before_planned:
       La fecha límite debe ser posterior a la fecha

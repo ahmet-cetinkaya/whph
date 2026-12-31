@@ -556,6 +556,15 @@ tasks:
     your_tasks:
       description: 각 요일에 대한 특정 시간 설정
       title: 당신의 작업
+  trash:
+    empty: "휴지통이 비어 있습니다"
+    load_error: "휴지통을 불러올 수 없습니다"
+    old_notice: "이전 버전에서 삭제되어 일부가 없거나 따로 삭제되었을 수 있습니다."
+    restore: "복원"
+    restore_error: "복원에 실패했습니다. 휴지통은 그대로입니다."
+    retry: "다시 시도"
+    subtasks: "하위 작업 및 반복: {count}"
+    title: "휴지통"
   validation:
     deadline_cannot_be_before_planned: 마감일이 계획일 이후여야 합니다
     deadline_time_invalid: 마감 시간이 잘못되었습니다

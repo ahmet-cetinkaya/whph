@@ -51,7 +51,9 @@ class GetListTaskTagsQueryHandler implements IRequestHandler<GetListTaskTagsQuer
     PaginatedList<TaskTag> taskTags = await _taskTagRepository.getList(
       request.pageIndex,
       request.pageSize,
-      customWhereFilter: CustomWhereFilter("task_id = ?", [request.taskId]),
+      // A restored task can still link a tag that was deleted meanwhile (0004/FR-016).
+      customWhereFilter: CustomWhereFilter(
+          "task_id = ? AND tag_id IN (SELECT id FROM tag_table WHERE deleted_date IS NULL)", [request.taskId]),
       customOrder: [CustomOrder(field: 'tag_order', direction: SortDirection.asc)],
     );
 

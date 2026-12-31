@@ -550,6 +550,15 @@ tasks:
     your_tasks:
       description: 曜日ごとに特定の時間を設定する
       title: あなたのタスク
+  trash:
+    empty: "ゴミ箱は空です"
+    load_error: "ゴミ箱を読み込めませんでした"
+    old_notice: "これは古いバージョンで削除されたため、欠けているものや別に削除されたものがある可能性があります。"
+    restore: "復元"
+    restore_error: "復元できませんでした。ゴミ箱は変わっていません。"
+    retry: "再試行"
+    subtasks: "サブタスクと繰り返し: {count}"
+    title: "ゴミ箱"
   validation:
     deadline_cannot_be_before_planned: 期限は予定日より後でなければなりません
     deadline_time_invalid: 期限時間が無効です

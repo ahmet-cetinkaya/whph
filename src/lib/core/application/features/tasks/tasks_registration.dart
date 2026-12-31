@@ -1,3 +1,6 @@
+import 'package:whph/core/application/features/tasks/queries/get_task_trash_query.dart';
+import 'package:whph/core/application/features/tasks/commands/restore_task_trash_entry_command.dart';
+import 'package:whph/core/application/features/tasks/services/abstraction/i_task_trash_repository.dart';
 import 'package:whph/core/application/shared/services/abstraction/i_application_transaction_service.dart';
 import 'package:whph/core/application/features/tasks/commands/undo_task_deletion_command.dart';
 import 'package:mediatr/mediatr.dart';
@@ -104,6 +107,22 @@ void registerTasksFeature(
         taskEvents: container.resolve<ITaskEvents>(),
       ),
     )
+    ..registerHandler<GetTaskTrashQuery, GetTaskTrashQueryResponse, GetTaskTrashQueryHandler>(
+      () => GetTaskTrashQueryHandler(trashRepository: container.resolve<ITaskTrashRepository>()),
+    )
+    ..registerHandler<RestoreTaskTrashEntryCommand, RestoreTaskTrashEntryCommandResponse,
+        RestoreTaskTrashEntryCommandHandler>(
+      () => RestoreTaskTrashEntryCommandHandler(
+        trashRepository: container.resolve<ITaskTrashRepository>(),
+        undoHandler: UndoTaskDeletionCommandHandler(
+          taskRepository: taskRepository,
+          taskTagRepository: taskTagRepository,
+          taskTimeRecordRepository: taskTimeRecordRepository,
+          transactions: container.resolve<IApplicationTransactionService>(),
+          taskEvents: container.resolve<ITaskEvents>(),
+        ),
+      ),
+    )
     ..registerHandler<DeleteTaskCommand, DeleteTaskCommandResponse, DeleteTaskCommandHandler>(
       () => DeleteTaskCommandHandler(
         taskRepository: taskRepository,
@@ -123,6 +142,7 @@ void registerTasksFeature(
       () => GetTaskQueryHandler(
         taskRepository: taskRepository,
         taskTimeRecordRepository: taskTimeRecordRepository,
+        taskStatusRepository: taskStatusRepository,
       ),
     )
     ..registerHandler<AddTaskTagCommand, AddTaskTagCommandResponse, AddTaskTagCommandHandler>(

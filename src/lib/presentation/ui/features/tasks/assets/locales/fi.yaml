@@ -508,6 +508,15 @@ tasks:
     your_tasks:
       description: Aseta tietty aika jokaista viikonpäivää varten
       title: Sinun tehtäväsi
+  trash:
+    empty: "Roskakori on tyhjä"
+    load_error: "Roskakoria ei voitu ladata"
+    old_notice: "Tämä poistettiin vanhemmalla versiolla, joten jotain voi puuttua tai se on voitu poistaa erikseen."
+    restore: "Palauta"
+    restore_error: "Palautus epäonnistui. Roskakori ei muuttunut."
+    retry: "Yritä uudelleen"
+    subtasks: "Alitehtävät ja toistot: {count}"
+    title: "Roskakori"
   validation:
     deadline_cannot_be_before_planned: Määräpäivän on oltava suunnitellun päivän jälkeen
     deadline_time_invalid: Määräajan aika on virheellinen

@@ -509,6 +509,15 @@ tasks:
     your_tasks:
       description: Nastavite določen čas za vsak dan v tednu
       title: Vaše Naloge
+  trash:
+    empty: "Koš je prazen"
+    load_error: "Koša ni bilo mogoče naložiti"
+    old_notice: "To je izbrisala starejša različica, zato lahko kaj manjka ali je bilo odstranjeno posebej."
+    restore: "Obnovi"
+    restore_error: "Obnovitev ni uspela. Koš je nespremenjen."
+    retry: "Poskusi znova"
+    subtasks: "Podopravila in ponovitve: {count}"
+    title: "Koš"
   validation:
     deadline_cannot_be_before_planned: Rok mora biti po načrtovanem datumu
     deadline_time_invalid: Čas roka je neveljaven

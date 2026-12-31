@@ -94,6 +94,15 @@ class TaskTranslationKeys extends application.TaskTranslationKeys {
   static const String taskDeleteUndo = 'tasks.delete.undo';
   static const String taskDeleteUndoError = 'tasks.delete.undo_error';
 
+  static const String trashTitle = 'tasks.trash.title';
+  static const String trashEmpty = 'tasks.trash.empty';
+  static const String trashLoadError = 'tasks.trash.load_error';
+  static const String trashRetry = 'tasks.trash.retry';
+  static const String trashRestore = 'tasks.trash.restore';
+  static const String trashRestoreError = 'tasks.trash.restore_error';
+  static const String trashOldDeletionNotice = 'tasks.trash.old_notice';
+  static const String trashSubtaskCount = 'tasks.trash.subtasks';
+
   // Task Complete
   static const String taskCompleteError = 'tasks.complete.error';
 
