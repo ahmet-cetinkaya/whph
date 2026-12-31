@@ -15,7 +15,7 @@ env:
 
 jobs:
   check-workflows:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Only a tag push or a manual run in this repository may release; a run from a fork or a pull request may not.
     if: >-
       ${{ github.event_name == 'workflow_dispatch' || (
@@ -124,7 +124,7 @@ jobs:
 
   release:
     needs: check-workflows
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ needs.check-workflows.outputs.should-release == 'true' }}
     permissions:
       contents: write
@@ -383,7 +383,7 @@ jobs:
   # To publish it, run: gh workflow run sync-relay-docker.yml --ref <tag> -f tag=<tag>
   publish-relay-image:
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       actions: write
     steps:
@@ -418,7 +418,7 @@ jobs:
 
   update-aur:
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     container: archlinux:latest
     permissions:
       contents: write
@@ -572,7 +572,7 @@ jobs:
 
   update-nix:
     needs: [release, update-aur]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -601,7 +601,7 @@ jobs:
 
   update-flathub:
     needs: [release, update-nix]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
