@@ -21,6 +21,7 @@ import 'package:whph/infrastructure/persistence/features/habits/repositories/dri
 import 'package:whph/infrastructure/persistence/features/habits/repositories/drift_habits_repository.dart';
 import 'package:whph/infrastructure/persistence/features/tags/repositories/drift_tag_repository.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_cascade_service.dart';
 import 'package:whph/infrastructure/persistence/shared/services/drift_application_transaction_service.dart';
 import 'package:whph/presentation/mcp/models/mcp_tool_arguments.dart';
 import 'package:whph/presentation/mcp/models/mcp_tool_definition.dart';
@@ -106,6 +107,7 @@ void main() {
       tagRepository: tags,
       habitEvents: events,
       deviceIds: TestDeviceIds(),
+      syncCascadeService: DriftSyncCascadeService(database),
     );
     tools = {
       for (final tool in buildHabitTools(
@@ -463,6 +465,21 @@ void main() {
 
     expect(replacement['count'], 1);
     expect(await records.getByHabitId(id), hasLength(1));
+  });
+
+  test('delete stamps the records with the deleted habit as their cause', () async {
+    final created = await _call(tools, 'whph_habits_create', {'name': 'Caused', 'type': 'good'});
+    final id = created['id'] as String;
+    await _call(tools, 'whph_habit_records_set', {'habitId': id, 'date': '2026-09-08', 'status': 'complete'});
+    final habit = await _call(tools, 'whph_habits_read', {'id': id});
+
+    await _call(tools, 'whph_habits_delete', {'id': id, 'expectedRevision': habit['revision']});
+
+    final stamped = await database
+        .customSelect('SELECT DISTINCT cause.pk AS pk FROM sync_clock c JOIN sync_row r ON c.key = r.id * 256 '
+            'JOIN sync_row cause ON cause.id = c.cause_row_id')
+        .get();
+    expect(stamped.map((row) => row.data['pk']), [id]);
   });
 }
 

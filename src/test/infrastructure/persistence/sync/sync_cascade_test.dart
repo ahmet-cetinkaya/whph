@@ -1,5 +1,9 @@
 // dart format width=80
+import 'dart:async';
+import 'dart:io';
+
 import 'package:drift/drift.dart' show Variable;
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/sync/sync_cascade_service.dart';
@@ -32,6 +36,79 @@ void main() {
       (await db.customSelect('SELECT deleted_date, modified_date FROM $table WHERE id = ?',
               variables: [Variable.withString(id)]).getSingle())
           .data;
+
+  Future<void> addTask(String id) =>
+      db.customStatement("INSERT INTO task_table (id, created_date, title) VALUES ('$id', 0, '$id')");
+
+  Future<void> softDelete(String id) => db.customStatement("UPDATE task_table SET deleted_date = 5 WHERE id = '$id'");
+
+  Future<Object?> activeCause() async =>
+      (await db.customSelect("SELECT cascade_cause_pk AS p FROM sync_state WHERE id = 'singleton'").getSingle())
+          .data['p'];
+
+  Future<Object?> causeOf(String taskId) async => (await db.customSelect(
+          'SELECT cause.pk AS pk FROM sync_row r JOIN sync_clock c ON c.key = r.id * 256 '
+          'LEFT JOIN sync_row cause ON cause.id = c.cause_row_id WHERE r.tbl_id = 1 AND r.pk = ?',
+          variables: [Variable.withString(taskId)]).getSingle())
+      .data['pk'];
+
+  /// Deletes [childId] under [rootId] and then holds the cascade open until [release] completes.
+  Future<void> heldCascade(String rootId, String childId, Completer<void> started, Future<void> release) =>
+      cascade.withCause('task_table', rootId, () async {
+        await softDelete(childId);
+        started.complete();
+        await release;
+      });
+
+  test('a cascade that fails half way deletes nothing and leaves no cause', () async {
+    await addTask('p1');
+    await addTask('c1');
+
+    await expectLater(
+      cascade.withCause<void>('task_table', 'p1', () async {
+        await softDelete('c1');
+        throw StateError('interrupted');
+      }),
+      throwsStateError,
+    );
+
+    expect((await state('task_table', 'c1'))['deleted_date'], isNull);
+    expect(await activeCause(), isNull);
+  });
+
+  test('a write from outside a running cascade does not take its cause', () async {
+    await addTask('p1');
+    await addTask('c1');
+    await addTask('other');
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final running = heldCascade('p1', 'c1', started, release.future);
+    await started.future;
+
+    final outside = softDelete('other');
+    release.complete();
+    await Future.wait([running, outside]);
+
+    expect(await causeOf('c1'), 'p1');
+    expect(await causeOf('other'), isNull);
+  });
+
+  test('two cascades at once each keep their own root', () async {
+    for (final id in ['p1', 'c1', 'p2', 'c2']) {
+      await addTask(id);
+    }
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final first = heldCascade('p1', 'c1', started, release.future);
+    await started.future;
+
+    final second = cascade.withCause('task_table', 'p2', () => softDelete('c2'));
+    release.complete();
+    await Future.wait([first, second]);
+
+    expect(await causeOf('c1'), 'p1');
+    expect(await causeOf('c2'), 'p2');
+  });
 
   test('cause-scoped child delete stamps the parent as cause', () async {
     await db.customStatement("INSERT INTO task_table (id, created_date, title) VALUES ('p1', 0, 'P')");
@@ -147,5 +224,32 @@ void main() {
     await db.customStatement("UPDATE task_table SET deleted_date = 400 WHERE id = 'p1'");
 
     expect((await state('task_table', 'c1'))['deleted_date'], isNull);
+  });
+
+  test('a cause left over from a killed delete is cleared when the database opens', () async {
+    final directory = await Directory.systemTemp.createTemp('whph-leftover-cause-');
+    addTearDown(() async {
+      AppDatabase.resetInstance();
+      await directory.delete(recursive: true);
+    });
+    AppDatabase openDatabase() {
+      final database = AppDatabase(NativeDatabase(File('${directory.path}/whph.sqlite')));
+      AppDatabase.setInstanceForTesting(database);
+      return database;
+    }
+
+    final killed = openDatabase();
+    await killed.customStatement(
+        "UPDATE sync_state SET cascade_cause_tbl_id = 1, cascade_cause_pk = 'p1' WHERE id = 'singleton'");
+    await killed.close();
+
+    final restarted = openDatabase();
+    addTearDown(restarted.close);
+    final left = await restarted
+        .customSelect("SELECT cascade_cause_tbl_id AS t, cascade_cause_pk AS p FROM sync_state WHERE id = 'singleton'")
+        .getSingle();
+
+    expect(left.data['t'], isNull);
+    expect(left.data['p'], isNull);
   });
 }

@@ -3,6 +3,7 @@ import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/habits/services/habit_day_state_resolver.dart';
 import 'package:whph/core/application/features/habits/services/habit_record_operations_service.dart';
 import 'package:whph/core/application/features/habits/services/habit_time_record_service.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_cascade_service.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_device_id_service.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_events.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_record_repository.dart';
@@ -122,7 +123,9 @@ final class HabitActions {
     required ITagRepository tagRepository,
     required IHabitEvents habitEvents,
     required IDeviceIdService deviceIds,
-  })  : _transactions = transactions,
+    required ISyncCascadeService syncCascadeService,
+  })  : _syncCascadeService = syncCascadeService,
+        _transactions = transactions,
         _habitRepository = habitRepository,
         _habitRecordRepository = habitRecordRepository,
         _habitTagsRepository = habitTagsRepository,
@@ -144,6 +147,7 @@ final class HabitActions {
   final ITagRepository _tagRepository;
   final IHabitEvents _habitEvents;
   final IDeviceIdService _deviceIds;
+  final ISyncCascadeService _syncCascadeService;
   final HabitRecordOperationsService _recordOperations;
 
   Future<HabitActionResult> create(HabitValues values, List<String> tagIds, HabitBeforeCommit beforeCommit) async {
@@ -219,18 +223,20 @@ final class HabitActions {
       final habit = await _getHabit(id);
       _checkRevision(habit, expectedRevision);
       await beforeCommit();
-      for (final tag in await _habitTagsRepository.getByHabitId(id)) {
-        await _habitTagsRepository.delete(tag);
-      }
-      for (final record in await _habitRecordRepository.getByHabitId(id)) {
-        await _habitRecordRepository.delete(record);
-      }
-      for (final record in await _habitTimeRecordRepository.getByHabitId(id)) {
-        await _habitTimeRecordRepository.delete(record);
-      }
-      final deletedAt = await _habitRepository.deleteIfRevision(id, expectedRevision);
-      if (deletedAt == null) throw HabitRevisionConflictException(id);
-      return deletedAt;
+      return _syncCascadeService.withCause('habit_table', id, () async {
+        for (final tag in await _habitTagsRepository.getByHabitId(id)) {
+          await _habitTagsRepository.delete(tag);
+        }
+        for (final record in await _habitRecordRepository.getByHabitId(id)) {
+          await _habitRecordRepository.delete(record);
+        }
+        for (final record in await _habitTimeRecordRepository.getByHabitId(id)) {
+          await _habitTimeRecordRepository.delete(record);
+        }
+        final deletedAt = await _habitRepository.deleteIfRevision(id, expectedRevision);
+        if (deletedAt == null) throw HabitRevisionConflictException(id);
+        return deletedAt;
+      });
     });
     _habitEvents.notifyHabitDeleted(id);
     return deletedAt;

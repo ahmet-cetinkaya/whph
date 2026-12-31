@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:acore/acore.dart';
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/features/sync/services/abstraction/i_sync_cascade_service.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_events.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_ignore_rule_repository.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_repository.dart';
@@ -56,6 +57,7 @@ List<McpToolDefinition> buildMcpTools(
   final mediator = container.resolve<Mediator>();
   final transactions = container.resolve<IApplicationTransactionService>();
   final taskActions = McpTaskActions(
+    syncCascadeService: container.resolve<ISyncCascadeService>(),
     transactions: transactions,
     taskRepository: container.resolve<ITaskRepository>(),
     taskStatusRepository: container.resolve<ITaskStatusRepository>(),
@@ -68,6 +70,7 @@ List<McpToolDefinition> buildMcpTools(
     deviceIds: container.resolve<IDeviceIdService>(),
   );
   final habitActions = HabitActions(
+    syncCascadeService: container.resolve<ISyncCascadeService>(),
     transactions: transactions,
     habitRepository: container.resolve<IHabitRepository>(),
     habitRecordRepository: container.resolve<IHabitRecordRepository>(),
