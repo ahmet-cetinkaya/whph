@@ -90,6 +90,9 @@ class TaskTranslationKeys extends application.TaskTranslationKeys {
   static const String taskDeleteTitle = 'tasks.delete.title';
   static const String taskDeleteMessage = 'tasks.delete.message';
   static const String taskDeleteError = 'tasks.delete.error';
+  static const String taskDeletedMessage = 'tasks.delete.done';
+  static const String taskDeleteUndo = 'tasks.delete.undo';
+  static const String taskDeleteUndoError = 'tasks.delete.undo_error';
 
   // Task Complete
   static const String taskCompleteError = 'tasks.complete.error';

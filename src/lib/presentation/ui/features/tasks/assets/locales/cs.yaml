@@ -21,9 +21,12 @@ tasks:
       weekend: Víkend
       next_weekday: Příští pracovní den
   delete:
+    done: "Úkol „{title}“ byl smazán"
     error: Neočekávaná chyba při mazání úkolu.
     message: Jste si jisti, že chcete smazat tento úkol?
     title: Smazat úkol
+    undo: "Zpět"
+    undo_error: "Vrácení se nezdařilo. Úkol zůstává smazaný."
   details:
     completed_date:
       label: Datum dokončení

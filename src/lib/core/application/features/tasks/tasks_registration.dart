@@ -1,3 +1,5 @@
+import 'package:whph/core/application/shared/services/abstraction/i_application_transaction_service.dart';
+import 'package:whph/core/application/features/tasks/commands/undo_task_deletion_command.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_sync_cascade_service.dart';
 import 'package:whph/core/application/features/sync/services/abstraction/i_device_id_service.dart';
@@ -90,6 +92,15 @@ void registerTasksFeature(
         taskTimeRecordRepository: taskTimeRecordRepository,
         settingRepository: settingRepository,
         deviceIds: container.resolve<IDeviceIdService>(),
+        taskEvents: container.resolve<ITaskEvents>(),
+      ),
+    )
+    ..registerHandler<UndoTaskDeletionCommand, UndoTaskDeletionCommandResponse, UndoTaskDeletionCommandHandler>(
+      () => UndoTaskDeletionCommandHandler(
+        taskRepository: taskRepository,
+        taskTagRepository: taskTagRepository,
+        taskTimeRecordRepository: taskTimeRecordRepository,
+        transactions: container.resolve<IApplicationTransactionService>(),
         taskEvents: container.resolve<ITaskEvents>(),
       ),
     )

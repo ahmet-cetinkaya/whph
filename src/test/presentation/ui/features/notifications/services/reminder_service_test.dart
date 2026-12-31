@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/annotations.dart';
 import 'package:mockito/mockito.dart';
+import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
+import 'package:whph/infrastructure/persistence/features/tasks/repositories/task_repository/drift_task_repository.dart';
+import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/core/domain/features/tasks/task.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_reminder_calculation_service.dart';
 import 'package:whph/presentation/ui/features/notifications/services/reminder_service.dart';
@@ -205,6 +208,9 @@ void main() {
     mockHabitsService.setRecordRemoved(habitId);
   }
 
+  late SyncProgressTracker syncProgress;
+  late DriftTaskRepository taskRepository;
+
   setUp(() {
     mockReminderService = MockIReminderService();
     mockMediator = CallbackMediator();
@@ -258,6 +264,8 @@ void main() {
       mockTranslationService,
       mockNotificationPayloadHandler,
       mockReminderCalculationService,
+      syncProgress: syncProgress = SyncProgressTracker(),
+      taskRepository: taskRepository = DriftTaskRepository.withDatabase(AppDatabase.forTesting()),
     );
   });
 
@@ -771,5 +779,30 @@ void main() {
         payload: anyNamed('payload'),
       )).called(1);
     });
+  });
+
+  test('a finished sync cancels the reminders of deleted tasks with a date still to come', () async {
+    final upcoming = DateTime.now().toUtc().add(const Duration(days: 1));
+    final passed = DateTime.now().toUtc().subtract(const Duration(days: 1));
+    Future<void> addTask(String id, DateTime plannedDate, {bool isDeleted = false}) async {
+      final task = Task(id: id, createdDate: passed, title: id, plannedDate: plannedDate);
+      await taskRepository.add(task);
+      if (isDeleted) await taskRepository.delete(task);
+    }
+
+    await addTask('deleted-upcoming', upcoming, isDeleted: true);
+    await addTask('deleted-passed', passed, isDeleted: true);
+    await addTask('live-upcoming', upcoming);
+    await reminderService.initialize();
+    clearInteractions(mockReminderService);
+
+    syncProgress
+      ..begin('peer')
+      ..end('peer');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    verify(mockReminderService.cancelReminders(equals: 'task_planned_deleted-upcoming')).called(1);
+    verifyNever(mockReminderService.cancelReminders(equals: 'task_planned_deleted-passed'));
+    verifyNever(mockReminderService.cancelReminders(equals: 'task_planned_live-upcoming'));
   });
 }

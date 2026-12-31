@@ -22,9 +22,12 @@ tasks:
       weekend: Hafta Sonu
       next_weekday: Gelecek Haftaiçi
   delete:
+    done: "“{title}” silindi"
     error: Görev silinirken beklenmedik bir hata oluştu.
     message: Bu görevi silmek istediğinize emin misiniz?
     title: Görevi Sil
+    undo: "Geri al"
+    undo_error: "Geri alınamadı. Görev hâlâ silinmiş durumda."
   details:
     completed_date:
       label: Tamamlanma Tarihi

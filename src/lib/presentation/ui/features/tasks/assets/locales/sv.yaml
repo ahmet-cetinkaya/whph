@@ -21,9 +21,12 @@ tasks:
       weekend: Helg
       next_weekday: Nästa vardag
   delete:
+    done: "”{title}” borttagen"
     error: Oväntat fel uppstod vid borttagning av uppgift.
     message: Är du säker på att du vill ta bort denna uppgift?
     title: Ta Bort Uppgift
+    undo: "Ångra"
+    undo_error: "Det gick inte att ångra. Uppgiften är fortfarande borttagen."
   details:
     completed_date:
       label: Slutförandedatum

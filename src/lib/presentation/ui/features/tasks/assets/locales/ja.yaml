@@ -21,9 +21,12 @@ tasks:
       weekend: 週末
       next_weekday: 次の平日
   delete:
+    done: "「{title}」を削除しました"
     error: タスクの削除中に予期しないエラーが発生しました。
     message: このタスクを削除してもよろしいですか？
     title: タスクを削除
+    undo: "元に戻す"
+    undo_error: "元に戻せませんでした。タスクは削除されたままです。"
   details:
     completed_date:
       label: 完了日

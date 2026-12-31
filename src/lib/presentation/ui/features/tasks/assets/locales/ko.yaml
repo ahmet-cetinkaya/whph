@@ -21,9 +21,12 @@ tasks:
       weekend: 주말
       next_weekday: 다음 평일
   delete:
+    done: "“{title}” 삭제됨"
     error: 작업 삭제 중 예상치 못한 오류가 발생했습니다.
     message: 이 작업을 삭제하시겠습니까?
     title: 작업 삭제
+    undo: "실행 취소"
+    undo_error: "실행 취소에 실패했습니다. 작업은 삭제된 상태입니다."
   details:
     completed_date:
       label: 완료 날짜

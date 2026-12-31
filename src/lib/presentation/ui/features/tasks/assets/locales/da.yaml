@@ -21,9 +21,12 @@ tasks:
       weekend: Weekend
       next_weekday: Næste hverdag
   delete:
+    done: "„{title}“ blev slettet"
     error: Uventet fejl opstod under sletning af opgave.
     message: Er du sikker på, at du vil slette denne opgave?
     title: Slet opgave
+    undo: "Fortryd"
+    undo_error: "Kunne ikke fortryde. Opgaven er stadig slettet."
   details:
     completed_date:
       label: Afslutningsdato
