@@ -6,14 +6,12 @@ import 'package:whph/presentation/ui/shared/components/icon_overlay.dart';
 class SyncDevicesEmptyState extends StatelessWidget {
   final String message;
   final String addDeviceLabel;
-  final bool showAddButton;
   final VoidCallback? onAddDevice;
 
   const SyncDevicesEmptyState({
     super.key,
     required this.message,
     required this.addDeviceLabel,
-    this.showAddButton = true,
     this.onAddDevice,
   });
 
@@ -27,7 +25,7 @@ class SyncDevicesEmptyState extends StatelessWidget {
             icon: Icons.devices_other,
             message: message,
           ),
-          if (showAddButton && onAddDevice != null) ...[
+          if (onAddDevice != null) ...[
             const SizedBox(height: AppTheme.sizeLarge),
             ElevatedButton.icon(
               onPressed: onAddDevice,
