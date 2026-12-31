@@ -318,7 +318,6 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
                   child: SyncDevicesEmptyState(
                     message: _translationService.translate(SyncTranslationKeys.noDevicesFound),
                     addDeviceLabel: _translationService.translate(SyncTranslationKeys.addDeviceTooltip),
-                    showAddButton: !isServerMode,
                     onAddDevice: _showAddDevicePage,
                   ),
                 )
@@ -378,14 +377,13 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
               : _translationService.translate(SyncTranslationKeys.syncTooltip),
         ),
 
-      // Add Device button - only show when not in server mode
-      if (!isServerMode)
-        IconButton(
-          onPressed: _showAddDevicePage,
-          icon: const Icon(Icons.add),
-          color: Theme.of(context).colorScheme.primary,
-          tooltip: _translationService.translate(SyncTranslationKeys.addDeviceTooltip),
-        ),
+      // Also in server mode: a desktop starts in it, and this is how it joins another device.
+      IconButton(
+        onPressed: _showAddDevicePage,
+        icon: const Icon(Icons.add),
+        color: Theme.of(context).colorScheme.primary,
+        tooltip: _translationService.translate(SyncTranslationKeys.addDeviceTooltip),
+      ),
 
       // Connection Info Button - show only when in server mode
       if (isServerMode) SyncConnectInfoButton(onPaired: refresh),
