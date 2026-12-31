@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Volg en voltooi uw dagelijkse gewoontes</string>
     <string name="notification_action_mark_done">Markeren als voltooid</string>
+    <string name="sync_service_text">WHPH blijft actief om met je gekoppelde apparaten te synchroniseren.</string>
+    <string name="sync_service_stop">Stoppen</string>
+    <string name="sync_channel_name">Synchronisatie op de achtergrond</string>
 </resources>

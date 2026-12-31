@@ -110,7 +110,7 @@ class SyncForegroundService : Service() {
   private fun buildNotification() =
     NotificationCompat.Builder(this, createNotificationChannel())
       .setSmallIcon(R.drawable.ic_notification)
-      .setContentTitle(getString(R.string.sync_service_title))
+      .setContentTitle(getString(R.string.sync_channel_name))
       .setContentText(getString(R.string.sync_service_text))
       .setContentIntent(openAppIntent())
       .addAction(0, getString(R.string.sync_service_stop), stopIntent())
@@ -125,7 +125,7 @@ class SyncForegroundService : Service() {
         .createNotificationChannel(
           NotificationChannel(
             channelId,
-            Constants.NotificationChannels.SYNC_CHANNEL_NAME,
+            getString(R.string.sync_channel_name),
             NotificationManager.IMPORTANCE_LOW,
           )
         )

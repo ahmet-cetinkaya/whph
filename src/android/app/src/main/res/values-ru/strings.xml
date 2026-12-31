@@ -10,4 +10,7 @@
     <string
     name="notification_action_mark_done"
   >Отметить как выполненное</string>
+    <string name="sync_service_text">WHPH остаётся активным, чтобы синхронизироваться с сопряжёнными устройствами.</string>
+    <string name="sync_service_stop">Остановить</string>
+    <string name="sync_channel_name">Фоновая синхронизация</string>
 </resources>

@@ -86,6 +86,9 @@ sync:
     mode_title: サーバーモード
     mode_inactive: サーバー非アクティブ
     per_device: "サーバーモードはデバイスごとの設定になりました。使う場合はここでオンにしてください。"
+    limits: "端末が充電せずに静止しているときや、端末のバッテリー管理機能によって、Androidがサーバーモードを停止することがあります。WHPHをスワイプして閉じた場合も停止します。"
+    notifications_off: "通知がオフのため、停止ボタンは表示されません。サーバーモードはここでオフにできます。"
+    battery_settings: "バッテリー設定"
   manual:
     connection: 手動接続
     ip_address: IPアドレス

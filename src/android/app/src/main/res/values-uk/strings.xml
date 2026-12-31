@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Відстежуйте та виконуйте щоденні звички</string>
     <string name="notification_action_mark_done">Позначити як виконане</string>
+    <string name="sync_service_text">WHPH залишається активним, щоб синхронізуватися зі спареними пристроями.</string>
+    <string name="sync_service_stop">Зупинити</string>
+    <string name="sync_channel_name">Фонова синхронізація</string>
 </resources>

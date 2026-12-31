@@ -114,6 +114,9 @@ sync:
     mode_title: Servermodus
     mode_inactive: Server inaktiv
     per_device: "Servermodus stilles nå inn per enhet. Slå den på her hvis du vil ha den."
+    limits: "Android kan likevel stoppe servermodus når telefonen ligger i ro uten lader, eller via telefonens batteristyring. Den stopper også hvis du sveiper bort WHPH."
+    notifications_off: "Varsler er slått av, så du ser ikke stoppknappen. Du kan slå av servermodus her."
+    battery_settings: "Batteriinnstillinger"
   manual:
     connection: Manuell tilkobling
     ip_address: IP-adresse

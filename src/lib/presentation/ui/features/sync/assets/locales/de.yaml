@@ -111,6 +111,9 @@ sync:
     mode_title: Server-Modus
     mode_inactive: Server inaktiv
     per_device: "Der Servermodus wird jetzt pro Gerät eingestellt. Schalte ihn hier ein, wenn du ihn möchtest."
+    limits: "Android kann den Servermodus trotzdem beenden, wenn das Telefon unbewegt und ohne Ladekabel liegt, oder durch die Akkuverwaltung deines Telefons. Auch das Wegwischen von WHPH beendet ihn."
+    notifications_off: "Benachrichtigungen sind aus, deshalb siehst du die Stopp-Taste nicht. Du kannst den Servermodus hier ausschalten."
+    battery_settings: "Akkueinstellungen"
   manual:
     connection: Manuelle Verbindung
     ip_address: IP-Adresse

@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Sledite in dokončajte svoje dnevne navade</string>
     <string name="notification_action_mark_done">Označi kot končano</string>
+    <string name="sync_service_text">WHPH ostaja aktiven za sinhronizacijo s seznanjenimi napravami.</string>
+    <string name="sync_service_stop">Ustavi</string>
+    <string name="sync_channel_name">Sinhronizacija v ozadju</string>
 </resources>

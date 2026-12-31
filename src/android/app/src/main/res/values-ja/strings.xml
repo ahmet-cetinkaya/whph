@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >毎日の習慣を追跡して完了します</string>
     <string name="notification_action_mark_done">完了としてマーク</string>
+    <string name="sync_service_text">ペアリングしたデバイスと同期するため、WHPHは動作を続けます。</string>
+    <string name="sync_service_stop">停止</string>
+    <string name="sync_channel_name">バックグラウンド同期</string>
 </resources>

@@ -106,6 +106,9 @@ sync:
     mode_title: Režim serveru
     mode_inactive: Server neaktivní
     per_device: "Režim serveru se nyní nastavuje pro každé zařízení zvlášť. Pokud ho chcete, zapněte ho zde."
+    limits: "Android může režim serveru přesto zastavit, když telefon leží nehybně a není v nabíječce, nebo přes správce baterie vašeho telefonu. Zastaví ho i zavření WHPH přejetím."
+    notifications_off: "Oznámení jsou vypnutá, takže neuvidíte tlačítko pro zastavení. Režim serveru můžete vypnout zde."
+    battery_settings: "Nastavení baterie"
   manual:
     connection: Manuální připojení
     ip_address: IP adresa

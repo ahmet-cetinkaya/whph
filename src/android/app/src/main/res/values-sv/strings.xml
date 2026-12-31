@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Spåra och slutför dina dagliga vanor</string>
     <string name="notification_action_mark_done">Markera som klar</string>
+    <string name="sync_service_text">WHPH förblir aktivt för att synkronisera med dina parkopplade enheter.</string>
+    <string name="sync_service_stop">Stoppa</string>
+    <string name="sync_channel_name">Synkronisering i bakgrunden</string>
 </resources>

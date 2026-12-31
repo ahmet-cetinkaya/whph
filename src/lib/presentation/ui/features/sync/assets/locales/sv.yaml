@@ -118,6 +118,9 @@ sync:
     mode_title: Serverläge
     mode_inactive: Server inaktiv
     per_device: "Serverläget ställs nu in per enhet. Slå på det här om du vill använda det."
+    limits: "Android kan ändå stoppa serverläget när telefonen ligger stilla utan laddare, eller via telefonens batterihantering. Det stoppas också om du sveper bort WHPH."
+    notifications_off: "Aviseringar är avstängda, så du ser inte stoppknappen. Du kan stänga av serverläget här."
+    battery_settings: "Batteriinställningar"
   manual:
     connection: Manuell anslutning
     ip_address: IP-adress

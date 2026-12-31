@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Sledujte a plňte své denní návyky</string>
     <string name="notification_action_mark_done">Označit jako hotovo</string>
+    <string name="sync_service_text">WHPH zůstává aktivní, aby se synchronizovala se spárovanými zařízeními.</string>
+    <string name="sync_service_stop">Zastavit</string>
+    <string name="sync_channel_name">Synchronizace na pozadí</string>
 </resources>

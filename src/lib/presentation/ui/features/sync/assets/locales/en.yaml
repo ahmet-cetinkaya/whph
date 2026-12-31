@@ -110,6 +110,9 @@ sync:
     mode_title: Server Mode
     mode_inactive: Server Inactive
     per_device: "Server mode is now set per device. Turn it on here if you want it."
+    limits: "Android may still stop server mode while the phone lies still and unplugged, or through your phone's battery manager. Swiping WHPH away stops it too."
+    notifications_off: "Notifications are off, so you will not see the Stop button. You can turn server mode off here."
+    battery_settings: "Battery settings"
   manual:
     connection: Manual Connection
     ip_address: IP Address

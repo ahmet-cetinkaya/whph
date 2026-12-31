@@ -285,6 +285,12 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
                     subtitle: isServerMode
                         ? _translationService.translate(SyncTranslationKeys.serverModeActive)
                         : _translationService.translate(SyncTranslationKeys.serverModeInactive),
+                    limits: _translationService.translate(SyncTranslationKeys.serverModeLimits),
+                    notificationsOffWarning: areNotificationsOff
+                        ? _translationService.translate(SyncTranslationKeys.serverModeNotificationsOff)
+                        : null,
+                    batterySettingsLabel: _translationService.translate(SyncTranslationKeys.serverModeBatterySettings),
+                    onOpenBatterySettings: openBatterySettings,
                   ),
                 ),
                 const SliverToBoxAdapter(

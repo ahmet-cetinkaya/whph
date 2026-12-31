@@ -102,6 +102,9 @@ sync:
     mode_title: Servertilstand
     mode_inactive: Server inaktiv
     per_device: "Servertilstand indstilles nu pr. enhed. Slå den til her, hvis du vil bruge den."
+    limits: "Android kan stadig stoppe servertilstanden, når telefonen ligger stille uden oplader, eller via telefonens batteristyring. Den stopper også, hvis du stryger WHPH væk."
+    notifications_off: "Notifikationer er slået fra, så du kan ikke se stopknappen. Du kan slå servertilstand fra her."
+    battery_settings: "Batteriindstillinger"
   manual:
     connection: Manuel forbindelse
     ip_address: IP-adresse

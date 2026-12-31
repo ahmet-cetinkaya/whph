@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Urmăriți și completați obiceiurile zilnice</string>
     <string name="notification_action_mark_done">Marchează ca finalizat</string>
+    <string name="sync_service_text">WHPH rămâne activ pentru a se sincroniza cu dispozitivele asociate.</string>
+    <string name="sync_service_stop">Oprire</string>
+    <string name="sync_channel_name">Sincronizare în fundal</string>
 </resources>

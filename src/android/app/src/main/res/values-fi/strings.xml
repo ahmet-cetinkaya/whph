@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Seuraa ja suorita päivittäisiä tapojasi</string>
     <string name="notification_action_mark_done">Merkitse valmiiksi</string>
+    <string name="sync_service_text">WHPH pysyy aktiivisena synkronoidakseen paritettujen laitteidesi kanssa.</string>
+    <string name="sync_service_stop">Pysäytä</string>
+    <string name="sync_channel_name">Taustasynkronointi</string>
 </resources>

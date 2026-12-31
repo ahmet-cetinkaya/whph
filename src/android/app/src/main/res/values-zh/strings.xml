@@ -4,4 +4,7 @@
     <string name="tasks_widget_description">查看并完成您的每日任务</string>
     <string name="habits_widget_description">跟踪并完成您的每日习惯</string>
     <string name="notification_action_mark_done">标记为完成</string>
+    <string name="sync_service_text">WHPH 保持运行，以便与已配对的设备同步。</string>
+    <string name="sync_service_stop">停止</string>
+    <string name="sync_channel_name">后台同步</string>
 </resources>
