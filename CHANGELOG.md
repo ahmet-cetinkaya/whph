@@ -17,6 +17,7 @@ and this project adheres to
 
 ### Fixed
 - Fixed reminders of subtasks still appearing after their parent task was deleted
+- Fixed notifications of the Flathub version not showing when their text had an apostrophe, and backslashes getting lost in them
 - Fixed tag lists and app usage tag rules failing to load after one of their tags was deleted, and apps still getting a deleted tag from its rules
 - Fixed app usage tag rules failing to load when filtered by tag
 - Fixed new tasks and habits no longer being added once a list had grown to about 190 items

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:whph/core/application/shared/utils/key_helper.dart';
 import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:whph/infrastructure/shared/features/notification/abstractions/i_notification_payload_handler.dart';
@@ -45,15 +46,6 @@ class FlatpakNotificationService extends BaseNotificationService {
     }
 
     try {
-      // Create a D-Bus variant map for the notification options
-      // format: {'title': <'Test Title'>, 'body': <'Test Body'>}
-
-      // Escape single quotes in title and body to prevent command injection
-      final String safeTitle = title.replaceAll("'", "''");
-      final String safeBody = body.replaceAll("'", "''");
-
-      // Build the dictionary string
-      final String dbusDict = "{'title': <'$safeTitle'>, 'body': <'$safeBody'>}";
       final result = await Process.run('gdbus', [
         'call',
         '--session',
@@ -64,7 +56,7 @@ class FlatpakNotificationService extends BaseNotificationService {
         '--method',
         'org.freedesktop.portal.Notification.AddNotification',
         notificationId.toString(),
-        dbusDict,
+        portalNotification(title: title, body: body),
       ]);
       Logger.info('SENT NOTIFICATION WITH FLATPAK SERVICE', component: _componentName);
 
@@ -80,6 +72,14 @@ class FlatpakNotificationService extends BaseNotificationService {
       );
     }
   }
+
+  /// The portal call takes the notification as GVariant text.
+  @visibleForTesting
+  static String portalNotification({required String title, required String body}) =>
+      "{'title': <${_quoted(title)}>, 'body': <${_quoted(body)}>}";
+
+  /// A quote and a backslash are escaped with a backslash, the backslash first, so no text can end its own quotes.
+  static String _quoted(String text) => "'${text.replaceAll(r'\', r'\\').replaceAll("'", r"\'")}'";
 
   @override
   Future<void> clearAll() async {
