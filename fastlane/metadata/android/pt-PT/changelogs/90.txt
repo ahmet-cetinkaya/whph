@@ -1,1 +1,2 @@
 • Corrigido: deixava de ser possível adicionar tarefas e hábitos quando uma lista chegava a cerca de 190 itens; atualize todos os seus dispositivos para a 0.24.5, até lá não sincronizam entre si
+• Corrigida a perda de lembretes após reiniciar o telemóvel sem permissão para alarmes exatos

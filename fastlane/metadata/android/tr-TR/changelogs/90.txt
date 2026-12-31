@@ -1,1 +1,2 @@
 • Düzeltildi: bir listede yaklaşık 190 öğe olunca yeni görev ve alışkanlık eklenemiyordu; tüm cihazlarını 0.24.5 sürümüne güncelle, o zamana kadar birbirleriyle eşitlenmezler
+• Kesin alarm izni yokken telefon yeniden başlayınca kaybolan hatırlatıcılar düzeltildi

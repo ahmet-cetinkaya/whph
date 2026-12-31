@@ -1,1 +1,2 @@
 • Behoben: Ab etwa 190 Einträgen in einer Liste ließen sich keine neuen Aufgaben und Gewohnheiten mehr hinzufügen; aktualisiere alle deine Geräte auf 0.24.5, bis dahin synchronisieren sie nicht miteinander
+• Behoben: Erinnerungen gingen nach einem Neustart verloren, wenn genaue Alarme nicht erlaubt sind

@@ -1,1 +1,2 @@
 • Naprawiono: po osiągnięciu około 190 pozycji na liście nie można było dodawać nowych zadań ani nawyków; zaktualizuj wszystkie urządzenia do 0.24.5, do tego czasu nie synchronizują się ze sobą
+• Naprawiono utratę przypomnień po restarcie telefonu, gdy dokładne alarmy są niedozwolone

@@ -1,1 +1,2 @@
 • Rettet: nye opgaver og vaner kunne ikke længere tilføjes, når en liste var nået op på cirka 190 elementer; opdater alle dine enheder til 0.24.5, indtil da synkroniserer de ikke med hinanden
+• Rettet: påmindelser gik tabt efter genstart af telefonen, når præcise alarmer ikke er tilladt

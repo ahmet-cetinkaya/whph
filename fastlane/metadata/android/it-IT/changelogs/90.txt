@@ -1,1 +1,2 @@
 • Corretto: non si potevano più aggiungere attività e abitudini quando un elenco arrivava a circa 190 elementi; aggiorna tutti i tuoi dispositivi alla 0.24.5, fino ad allora non si sincronizzano tra loro
+• Corretta la perdita dei promemoria dopo un riavvio quando le sveglie esatte non sono consentite
