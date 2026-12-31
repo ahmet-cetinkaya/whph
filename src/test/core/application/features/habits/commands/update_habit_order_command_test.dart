@@ -42,6 +42,9 @@ class _InMemoryHabitRepository implements IHabitRepository {
   }
 
   @override
+  Future<void> updatePositions(List<Habit> items) async => updateMultiple(items);
+
+  @override
   Future<void> updateMultiple(List<Habit> items) async {}
 
   @override

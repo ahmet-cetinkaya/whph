@@ -137,6 +137,9 @@ class MockTaskTimeRecordRepository implements ITaskTimeRecordRepository {
   List<TaskTimeRecord> getAllRecords() => _records.toList();
 
   @override
+  Future<void> updatePositions(List<TaskTimeRecord> items) => updateMultiple(items);
+
+  @override
   Future<void> updateMultiple(List<TaskTimeRecord> items) async {
     for (final item in items) {
       await update(item);
@@ -262,6 +265,9 @@ class _ErrorThrowingTaskTimeRecordRepository implements ITaskTimeRecordRepositor
     }
     return {};
   }
+
+  @override
+  Future<void> updatePositions(List<TaskTimeRecord> items) => updateMultiple(items);
 
   @override
   Future<void> updateMultiple(List<TaskTimeRecord> items) async {

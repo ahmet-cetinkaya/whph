@@ -1,5 +1,6 @@
 import 'package:acore/acore.dart';
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_recurrence_service.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_events.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
@@ -93,20 +94,17 @@ final class McpTaskActions {
         statusId: task.statusId,
         tagIds: tagIds,
       );
-      final lastTasks = await _taskRepository.getList(
-        0,
-        1,
-        customWhereFilter: CustomWhereFilter(
+      final order = await appendOrderRank<Task>(
+        _taskRepository,
+        siblings: CustomWhereFilter(
           'parent_task_id ${task.parentTaskId == null ? 'IS NULL' : '= ?'} AND deleted_date IS NULL',
           task.parentTaskId == null ? const [] : [task.parentTaskId!],
         ),
-        customOrder: [CustomOrder(field: 'order', direction: SortDirection.desc)],
+        orderOf: (sibling) => sibling.order,
+        setOrder: (sibling, order) => sibling.order = order,
       );
       final created = task.copyWith(
-        order: OrderRank.neighborRank(
-          beforeOrder: lastTasks.items.isEmpty ? null : lastTasks.items.first.order,
-          afterOrder: null,
-        ),
+        order: order,
         completedAt: isCompleted ? DateTime.now().toUtc() : null,
       );
       await _validateTask(created);
