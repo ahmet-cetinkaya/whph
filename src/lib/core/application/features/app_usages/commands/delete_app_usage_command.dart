@@ -63,9 +63,11 @@ class DeleteAppUsageCommandHandler implements IRequestHandler<DeleteAppUsageComm
 
   /// Deletes all entities related to the app usage
   Future<void> _deleteRelatedEntities(String appUsageId) async {
-    // Delete app usage tags
-    final appUsageTags = await _appUsageTagRepository.getListByAppUsageId(appUsageId, 0, 1000);
-    for (final appUsageTag in appUsageTags.items) {
+    // Delete app usage tags. The tag list leaves out links to deleted tags, and those must go too.
+    final appUsageTags = await _appUsageTagRepository.getAll(
+      customWhereFilter: CustomWhereFilter('app_usage_id = ?', [appUsageId]),
+    );
+    for (final appUsageTag in appUsageTags) {
       await _appUsageTagRepository.delete(appUsageTag);
     }
 

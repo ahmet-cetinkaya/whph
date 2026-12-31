@@ -17,6 +17,8 @@ and this project adheres to
 
 ### Fixed
 - Fixed reminders of subtasks still appearing after their parent task was deleted
+- Fixed tag lists and app usage tag rules failing to load after one of their tags was deleted, and apps still getting a deleted tag from its rules
+- Fixed app usage tag rules failing to load when filtered by tag
 - Fixed new tasks and habits no longer being added once a list had grown to about 190 items
 - Fixed the task status list loading forever when you open it
 - Fixed browser tabs whose titles contain a comma being counted as separate apps in App Usages on desktop

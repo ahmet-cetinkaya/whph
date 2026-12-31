@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_tag_rule_repository.dart';
 import 'package:whph/core/application/features/tags/services/abstraction/i_tag_repository.dart';
@@ -58,16 +59,13 @@ class GetListAppUsageTagRulesQueryHandler
 
   @override
   Future<GetListAppUsageTagRulesQueryResponse> call(GetListAppUsageTagRulesQuery request) async {
-    CustomWhereFilter? whereFilter;
+    // Rules stay when their tag is deleted.
+    final whereFilter = CustomWhereFilter(liveTagCondition(), []);
 
     // Filter by tags
     if (request.filterByTags != null && request.filterByTags!.isNotEmpty) {
-      whereFilter ??= CustomWhereFilter.empty();
-      if (whereFilter.query.isNotEmpty) {
-        whereFilter.query += ' AND ';
-      }
-      whereFilter.query += 'tag_id IN (${List.filled(request.filterByTags!.length, '?').join(',')})';
-      whereFilter.variables.add(request.filterByTags!);
+      whereFilter.query += ' AND tag_id IN (${List.filled(request.filterByTags!.length, '?').join(',')})';
+      whereFilter.variables.addAll(request.filterByTags!);
     }
 
     final result = await _repository.getList(

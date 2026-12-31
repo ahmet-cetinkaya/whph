@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'package:drift/drift.dart';
 import 'package:whph/core/application/features/app_usages/services/abstraction/i_app_usage_tag_repository.dart';
 import 'package:whph/core/application/features/tags/models/tag_time_category.dart';
@@ -50,12 +51,14 @@ class DriftAppUsageTagRepository extends DriftBaseRepository<AppUsageTag, String
   Future<PaginatedList<AppUsageTag>> getListByAppUsageId(String appUsageId, int pageIndex, int pageSize) async {
     final query = database.select(table)
       ..where((t) => t.appUsageId.equals(appUsageId) & t.deletedDate.isNull())
+      ..where((t) => CustomExpression<bool>(liveTagCondition()))
       ..orderBy([(t) => OrderingTerm(expression: t.tagOrder)])
       ..limit(pageSize, offset: pageIndex * pageSize);
     final result = await query.get();
 
     final count = await ((database.customSelect(
-      "SELECT COUNT(*) AS count FROM ${table.actualTableName} WHERE app_usage_id = ? AND deleted_date IS NULL",
+      "SELECT COUNT(*) AS count FROM ${table.actualTableName} WHERE app_usage_id = ? AND deleted_date IS NULL "
+      "AND ${liveTagCondition()}",
       variables: [Variable<String>(appUsageId)],
       readsFrom: {table},
     )).getSingleOrNull());
