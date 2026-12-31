@@ -109,6 +109,7 @@ sync:
     error: Error
     mode_title: Server Mode
     mode_inactive: Server Inactive
+    per_device: "Server mode is now set per device. Turn it on here if you want it."
   manual:
     connection: Manual Connection
     ip_address: IP Address

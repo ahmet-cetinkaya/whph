@@ -117,6 +117,7 @@ sync:
     error: Fel
     mode_title: Serverläge
     mode_inactive: Server inaktiv
+    per_device: "Serverläget ställs nu in per enhet. Slå på det här om du vill använda det."
   manual:
     connection: Manuell anslutning
     ip_address: IP-adress

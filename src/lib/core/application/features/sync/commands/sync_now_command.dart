@@ -1,5 +1,6 @@
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/sync/models/sync_run_report.dart';
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
 import 'package:whph/core/application/features/sync/services/sync_scheduler.dart';
 
 /// Starts a sync session now with every peer, or with [memberId] only.
@@ -26,9 +27,12 @@ class SyncNowCommandResponse {
 class SyncNowCommandHandler implements IRequestHandler<SyncNowCommand, SyncNowCommandResponse> {
   final SyncScheduler _scheduler;
 
-  SyncNowCommandHandler(this._scheduler);
+  final BackgroundSyncService _backgroundSync;
+
+  SyncNowCommandHandler(this._scheduler, this._backgroundSync);
 
   @override
-  Future<SyncNowCommandResponse> call(SyncNowCommand request) async =>
-      SyncNowCommandResponse(await _scheduler.syncNow(memberId: request.memberId));
+  Future<SyncNowCommandResponse> call(SyncNowCommand request) async => SyncNowCommandResponse(
+        await _backgroundSync.whileSyncing(() => _scheduler.syncNow(memberId: request.memberId)),
+      );
 }

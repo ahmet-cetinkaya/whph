@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:acore/acore.dart' hide Container;
+import 'package:whph/core/application/features/sync/services/background_sync_service.dart';
+import 'package:whph/presentation/ui/shared/services/abstraction/i_notification_service.dart';
 import 'package:whph/core/application/features/sync/commands/remove_sync_member_command.dart';
 import 'package:whph/core/application/features/sync/models/sync_member_summary.dart';
 import 'package:whph/core/application/features/sync/queries/get_is_paired_query.dart';
@@ -61,6 +63,8 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
   late final _repairBannerPreference =
       SyncRepairBannerPreference(settingRepository: _settingRepository, mediator: _mediator);
   ISyncServerControl? _syncServer;
+  final _backgroundSync = container.resolve<BackgroundSyncService>();
+  final _notificationService = container.resolve<INotificationService>();
   DesktopLanSyncAdapter? _desktopLanSyncAdapter;
 
   List<SyncMemberSummary>? _members;
@@ -83,6 +87,10 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
   ISettingRepository get settingRepository => _settingRepository;
   @override
   ISyncServerControl? get syncServer => _syncServer;
+  @override
+  BackgroundSyncService get backgroundSync => _backgroundSync;
+  @override
+  INotificationService get notificationService => _notificationService;
   @override
   DesktopLanSyncAdapter? get desktopLanSyncAdapter => _desktopLanSyncAdapter;
   @override
@@ -142,6 +150,7 @@ class _SyncDevicesPageState extends State<SyncDevicesPage>
   @override
   void dispose() {
     _progressSubscription?.cancel();
+    stopFollowingServerMode();
     _peerSyncStatus.dispose();
     _syncButtonAnimationController.dispose();
     super.dispose();

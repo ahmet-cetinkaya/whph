@@ -113,6 +113,7 @@ sync:
     error: Feil
     mode_title: Servermodus
     mode_inactive: Server inaktiv
+    per_device: "Servermodus stilles nå inn per enhet. Slå den på her hvis du vil ha den."
   manual:
     connection: Manuell tilkobling
     ip_address: IP-adresse

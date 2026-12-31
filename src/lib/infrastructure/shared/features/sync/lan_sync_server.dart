@@ -43,6 +43,7 @@ class LanSyncServer implements ISyncServerControl {
   final Duration _idleFrameTimeout;
   final Duration _legacyLifetime;
   final Set<WebSocket> _sockets = {};
+  final StreamController<bool> _runningChanges = StreamController<bool>.broadcast();
   HttpServer? _server;
 
   LanSyncServer({
@@ -73,6 +74,9 @@ class LanSyncServer implements ISyncServerControl {
   @override
   bool get isRunning => _server != null;
 
+  @override
+  Stream<bool> get runningChanges => _runningChanges.stream;
+
   /// The bound port; `null` while stopped.
   int? get port => _server?.port;
 
@@ -85,6 +89,7 @@ class LanSyncServer implements ISyncServerControl {
     try {
       final server = await HttpServer.bind(_bindAddress, _requestedPort);
       _server = server;
+      _runningChanges.add(true);
       unawaited(_serve(server));
       Logger.info('LAN sync server listening on port ${server.port}', component: _component);
       return true;
@@ -99,6 +104,7 @@ class LanSyncServer implements ISyncServerControl {
   Future<void> stop() async {
     final server = _server;
     _server = null;
+    if (server != null) _runningChanges.add(false);
     await server?.close(force: true);
     for (final socket in _sockets.toList()) {
       await socket.close(WebSocketStatus.goingAway);

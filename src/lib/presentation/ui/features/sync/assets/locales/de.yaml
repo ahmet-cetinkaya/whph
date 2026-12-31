@@ -110,6 +110,7 @@ sync:
     stop_menu: Server stoppen
     mode_title: Server-Modus
     mode_inactive: Server inaktiv
+    per_device: "Der Servermodus wird jetzt pro Gerät eingestellt. Schalte ihn hier ein, wenn du ihn möchtest."
   manual:
     connection: Manuelle Verbindung
     ip_address: IP-Adresse

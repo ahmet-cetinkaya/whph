@@ -108,6 +108,18 @@ class MainActivity : FlutterActivity() {
 
     // Setup all channels
     setupChannels(flutterEngine)
+    me.ahmetcetinkaya.whph.sync.SyncBackgroundChannel.attach(
+      context,
+      flutterEngine.dartExecutor.binaryMessenger,
+    )
+  }
+
+  override fun cleanUpFlutterEngine(flutterEngine: io.flutter.embedding.engine.FlutterEngine) {
+    me.ahmetcetinkaya.whph.sync.SyncBackgroundChannel.detach(
+      context,
+      flutterEngine.dartExecutor.binaryMessenger,
+    )
+    super.cleanUpFlutterEngine(flutterEngine)
   }
 
   override fun onDestroy() {
