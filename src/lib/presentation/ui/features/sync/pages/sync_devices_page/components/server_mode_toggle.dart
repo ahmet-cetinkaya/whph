@@ -8,6 +8,12 @@ class ServerModeToggle extends StatelessWidget {
   final VoidCallback onToggle;
   final String title;
   final String subtitle;
+  final String limits;
+
+  /// Set while notifications are denied: the service's Stop button is hidden then.
+  final String? notificationsOffWarning;
+  final String batterySettingsLabel;
+  final VoidCallback onOpenBatterySettings;
 
   const ServerModeToggle({
     super.key,
@@ -15,6 +21,10 @@ class ServerModeToggle extends StatelessWidget {
     required this.onToggle,
     required this.title,
     required this.subtitle,
+    required this.limits,
+    required this.batterySettingsLabel,
+    required this.onOpenBatterySettings,
+    this.notificationsOffWarning,
   });
 
   @override
@@ -23,21 +33,36 @@ class ServerModeToggle extends StatelessWidget {
       elevation: 0,
       color: AppTheme.surface1,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(AppTheme.containerBorderRadius)),
-      child: SwitchListTile.adaptive(
-        value: isServerMode,
-        onChanged: (_) => onToggle(),
-        title: Text(
-          title,
-          style: AppTheme.bodyLarge.copyWith(fontWeight: FontWeight.bold),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: AppTheme.bodySmall,
-        ),
-        secondary: StyledIcon(
-          isServerMode ? Icons.wifi_tethering : Icons.wifi_tethering_off,
-          isActive: isServerMode,
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile.adaptive(
+            value: isServerMode,
+            onChanged: (_) => onToggle(),
+            title: Text(
+              title,
+              style: AppTheme.bodyLarge.copyWith(fontWeight: FontWeight.bold),
+            ),
+            subtitle: Text(
+              subtitle,
+              style: AppTheme.bodySmall,
+            ),
+            secondary: StyledIcon(
+              isServerMode ? Icons.wifi_tethering : Icons.wifi_tethering_off,
+              isActive: isServerMode,
+            ),
+          ),
+          if (notificationsOffWarning case final warning?)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: AppTheme.sizeMedium),
+              child: Text(warning, style: AppTheme.bodySmall.copyWith(color: Theme.of(context).colorScheme.error)),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(AppTheme.sizeMedium, AppTheme.sizeSmall, AppTheme.sizeMedium, 0),
+            child: Text(limits, style: AppTheme.bodySmall),
+          ),
+          TextButton(onPressed: onOpenBatterySettings, child: Text(batterySettingsLabel)),
+        ],
       ),
     );
   }

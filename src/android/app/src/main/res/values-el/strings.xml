@@ -10,4 +10,7 @@
     <string
     name="notification_action_mark_done"
   >Σήμανση ως ολοκληρωμένο</string>
+    <string name="sync_service_text">Το WHPH παραμένει ενεργό για συγχρονισμό με τις συζευγμένες συσκευές σας.</string>
+    <string name="sync_service_stop">Διακοπή</string>
+    <string name="sync_channel_name">Συγχρονισμός στο παρασκήνιο</string>
 </resources>

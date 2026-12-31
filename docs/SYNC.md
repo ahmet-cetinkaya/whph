@@ -25,6 +25,7 @@ Planning and decision identifiers (D1, U10, FR-024 ...) come from the change
 - [Relay](#relay)
 - [How to add a synced table](#how-to-add-a-synced-table)
 - [Performance-test procedure](#performance-test-procedure)
+- [Android server mode](#android-server-mode)
 - [Troubleshooting](#troubleshooting)
 - [Real-surface QA](#real-surface-qa)
 
@@ -418,6 +419,26 @@ about 1% of CPU, so native crypto on devices is not a lever for SC-012.
 
 Development databases created on schema v38 before commit `0224f92a0` miss the
 sync indexes and must be recreated (the v38 schema is unreleased).
+
+## Android server mode
+
+On Android a device answers other devices only while server mode is on. The choice belongs to that device: it is
+not synced and not restored from a backup.
+
+Server mode starts off on every device, also on one that had the old synced setting on. Such a device says so
+once, on the Sync Devices page.
+
+While server mode is on, or a "Sync Now" runs, a foreground service of type `connectedDevice` keeps the app
+process alive, with a notification that has a Stop button. The timer sync does not start the service.
+
+- Stop on the notification, or the switch in the app, turns server mode off.
+- Stopping the app from the system's Task Manager turns it off at the next start (Android 13 and later).
+- Swiping the app away stops the sync but keeps the choice: server mode is on again at the next start.
+- While server mode is on, Back keeps the app running in the background. A share window from another app
+  closes as usual.
+- Android can still stop it: Doze on a phone that lies still and unplugged, and vendor battery managers. The
+  server mode card links to the system's battery exemption list.
+- Without notification permission the service runs, but the notification and its Stop button are hidden.
 
 ## Troubleshooting
 

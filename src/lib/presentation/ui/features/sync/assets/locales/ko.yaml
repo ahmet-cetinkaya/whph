@@ -88,6 +88,9 @@ sync:
     mode_title: 서버 모드
     mode_inactive: 서버 비활성
     per_device: "서버 모드는 이제 기기별로 설정합니다. 사용하려면 여기에서 켜세요."
+    limits: "휴대전화가 충전하지 않은 채 가만히 놓여 있거나 배터리 관리 기능에 의해 Android가 서버 모드를 중지할 수 있습니다. WHPH를 밀어서 닫아도 중지됩니다."
+    notifications_off: "알림이 꺼져 있어 중지 버튼이 보이지 않습니다. 여기에서 서버 모드를 끌 수 있습니다."
+    battery_settings: "배터리 설정"
   manual:
     connection: 수동 연결
     ip_address: IP 주소

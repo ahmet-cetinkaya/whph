@@ -15,6 +15,8 @@ import io.flutter.plugin.common.MethodChannel
  * Simplified MainActivity using handler-provided method call handlers. Each handler knows how to
  * handle its own method channel calls.
  */
+private const val STATE_IS_SHARE_CARD = "isShareCard"
+
 class MainActivity : FlutterActivity() {
   @Suppress("PropertyNaming") private val TAG = "MainActivity"
 
@@ -33,6 +35,8 @@ class MainActivity : FlutterActivity() {
   }
 
   private lateinit var intentProcessor: me.ahmetcetinkaya.whph.intent.IntentProcessor
+  // Kept from the launch: onNewIntent replaces the activity's intent.
+  private var isShareCard = false
   private val pendingCollectionHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
   // Broadcast receivers
@@ -52,6 +56,9 @@ class MainActivity : FlutterActivity() {
 
   override fun onCreate(savedInstanceState: android.os.Bundle?) {
     val startIntent = intent
+    isShareCard =
+      savedInstanceState?.getBoolean(STATE_IS_SHARE_CARD)
+        ?: (startIntent?.action == android.content.Intent.ACTION_SEND)
     super.onCreate(savedInstanceState)
     cancelLegacySyncWork()
 
@@ -74,8 +81,32 @@ class MainActivity : FlutterActivity() {
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    // Opened from the launcher, a share card is the app itself from then on.
+    if (intent.action == android.content.Intent.ACTION_MAIN) isShareCard = false
     intentProcessor.processIntent(intent, flutterEngine)
   }
+
+  override fun onSaveInstanceState(outState: android.os.Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_IS_SHARE_CARD, isShareCard)
+  }
+
+  // Back at the root can finish the activity, and the engine and sync server go with it. In server mode
+  // the app steps back instead. A share card, or an activity inside another app's task, closes as usual.
+  override fun popSystemNavigator(): Boolean {
+    if (isShareCard || !isServerMode()) return false
+
+    return moveTaskToBack(false)
+  }
+
+  // From Android 13 the system handles Back at the root itself, and finishes an app that was opened from a
+  // notification or widget. In server mode Back has to reach popSystemNavigator.
+  override fun setFrameworkHandlesBack(frameworkHandlesBack: Boolean) {
+    super.setFrameworkHandlesBack(frameworkHandlesBack || (!isShareCard && isServerMode()))
+  }
+
+  private fun isServerMode(): Boolean =
+    me.ahmetcetinkaya.whph.sync.SyncBackgroundStore(applicationContext).readServerMode() == true
 
   override fun configureFlutterEngine(
     @NonNull flutterEngine: io.flutter.embedding.engine.FlutterEngine

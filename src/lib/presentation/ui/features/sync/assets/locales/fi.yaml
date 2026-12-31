@@ -108,6 +108,9 @@ sync:
     mode_title: Palvelintila
     mode_inactive: Palvelin ei aktiivinen
     per_device: "Palvelintila asetetaan nyt laitekohtaisesti. Ota se käyttöön tästä, jos haluat."
+    limits: "Android voi silti pysäyttää palvelintilan, kun puhelin on paikallaan ilman laturia, tai puhelimen akunhallinnan kautta. Se pysähtyy myös, jos pyyhkäiset WHPH:n pois."
+    notifications_off: "Ilmoitukset ovat pois käytöstä, joten et näe pysäytyspainiketta. Voit poistaa palvelintilan käytöstä tästä."
+    battery_settings: "Akkuasetukset"
   manual:
     connection: Manuaalinen yhteys
     ip_address: IP-osoite

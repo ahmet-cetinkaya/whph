@@ -10,4 +10,7 @@
     <string
     name="notification_action_mark_done"
   >Tamamlandı Olarak İşaretle</string>
+    <string name="sync_service_text">WHPH, eşlenmiş cihazlarınızla eşitlemek için açık kalıyor.</string>
+    <string name="sync_service_stop">Durdur</string>
+    <string name="sync_channel_name">Arka planda eşitleme</string>
 </resources>

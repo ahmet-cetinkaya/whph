@@ -123,6 +123,9 @@ sync:
     mode_title: Tryb serwera
     mode_inactive: Serwer nieaktywny
     per_device: "Tryb serwera ustawia się teraz osobno na każdym urządzeniu. Jeśli chcesz, włącz go tutaj."
+    limits: "Android nadal może zatrzymać tryb serwera, gdy telefon leży nieruchomo i nie jest ładowany, albo przez menedżer baterii telefonu. Zatrzymuje go też zamknięcie WHPH przesunięciem."
+    notifications_off: "Powiadomienia są wyłączone, więc nie zobaczysz przycisku zatrzymania. Tryb serwera możesz wyłączyć tutaj."
+    battery_settings: "Ustawienia baterii"
   manual:
     connection: Ręczne połączenie
     ip_address: Adres IP

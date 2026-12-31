@@ -124,6 +124,9 @@ sync:
     mode_title: Mod server
     mode_inactive: Server inactiv
     per_device: "Modul server se setează acum pentru fiecare dispozitiv. Activați-l aici dacă îl doriți."
+    limits: "Android poate totuși opri modul server când telefonul stă nemișcat și nu este la încărcat sau prin managerul de baterie al telefonului. Închiderea WHPH prin glisare îl oprește și ea."
+    notifications_off: "Notificările sunt dezactivate, deci nu veți vedea butonul de oprire. Puteți dezactiva modul server aici."
+    battery_settings: "Setări baterie"
   manual:
     connection: Conexiune manuală
     ip_address: Adresă IP

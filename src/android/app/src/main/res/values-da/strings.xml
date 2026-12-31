@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Følg og fuldfør dine daglige vaner</string>
     <string name="notification_action_mark_done">Markér som færdig</string>
+    <string name="sync_service_text">WHPH holder sig aktiv for at synkronisere med dine parrede enheder.</string>
+    <string name="sync_service_stop">Stop</string>
+    <string name="sync_channel_name">Synkronisering i baggrunden</string>
 </resources>

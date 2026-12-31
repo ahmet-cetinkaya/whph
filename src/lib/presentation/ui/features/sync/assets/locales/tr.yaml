@@ -110,6 +110,9 @@ sync:
     mode_title: Sunucu Modu
     mode_inactive: Sunucu Hızlı Erişim
     per_device: "Sunucu modu artık her cihaz için ayrı ayarlanıyor. İstiyorsanız buradan açın."
+    limits: "Telefon şarjda değilken hareketsiz durursa veya telefonunuzun pil yöneticisi araya girerse Android sunucu modunu yine de durdurabilir. WHPH'yi kaydırarak kapatmak da durdurur."
+    notifications_off: "Bildirimler kapalı olduğu için Durdur düğmesini göremezsiniz. Sunucu modunu buradan kapatabilirsiniz."
+    battery_settings: "Pil ayarları"
   manual:
     connection: Manuel Bağlantı
     ip_address: IP Adresi

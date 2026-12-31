@@ -120,6 +120,9 @@ sync:
     mode_title: Način strežnika
     mode_inactive: Strežnik ni aktiven
     per_device: "Način strežnika se zdaj nastavi za vsako napravo posebej. Če ga želite, ga vklopite tukaj."
+    limits: "Android lahko način strežnika kljub temu ustavi, ko telefon miruje in se ne polni, ali prek upravitelja baterije telefona. Ustavi ga tudi, če WHPH zaprete s podrsljajem."
+    notifications_off: "Obvestila so izklopljena, zato gumba za ustavitev ne boste videli. Način strežnika lahko izklopite tukaj."
+    battery_settings: "Nastavitve baterije"
   manual:
     connection: Ročna povezava
     ip_address: IP naslov

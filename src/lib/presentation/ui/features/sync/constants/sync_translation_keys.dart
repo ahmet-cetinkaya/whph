@@ -132,6 +132,9 @@ class SyncTranslationKeys extends application.SyncTranslationKeys {
   static const String serverModeTitle = 'sync.server.mode_title';
   static const String serverModeInactive = 'sync.server.mode_inactive';
   static const String serverModePerDevice = 'sync.server.per_device';
+  static const String serverModeLimits = 'sync.server.limits';
+  static const String serverModeNotificationsOff = 'sync.server.notifications_off';
+  static const String serverModeBatterySettings = 'sync.server.battery_settings';
   static const String neverSynced = 'sync.devices.never_synced';
   static const String removeDevice = 'sync.devices.remove_device';
 

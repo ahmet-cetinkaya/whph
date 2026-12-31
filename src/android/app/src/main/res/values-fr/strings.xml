@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >Suivez et complétez vos habitudes quotidiennes</string>
     <string name="notification_action_mark_done">Marquer comme terminé</string>
+    <string name="sync_service_text">WHPH reste actif pour se synchroniser avec vos appareils associés.</string>
+    <string name="sync_service_stop">Arrêter</string>
+    <string name="sync_channel_name">Synchronisation en arrière-plan</string>
 </resources>

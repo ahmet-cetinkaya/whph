@@ -8,4 +8,7 @@
     name="habits_widget_description"
   >매일의 습관을 추적하고 완료하세요</string>
     <string name="notification_action_mark_done">완료로 표시</string>
+    <string name="sync_service_text">페어링한 기기와 동기화할 수 있도록 WHPH가 계속 실행됩니다.</string>
+    <string name="sync_service_stop">중지</string>
+    <string name="sync_channel_name">백그라운드 동기화</string>
 </resources>

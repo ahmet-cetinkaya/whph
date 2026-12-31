@@ -36,7 +36,6 @@ object Constants {
 
     // Background sync
     const val SYNC_CHANNEL_ID = "whph_background_sync"
-    const val SYNC_CHANNEL_NAME = "Background Sync"
   }
 
   // Intent Actions

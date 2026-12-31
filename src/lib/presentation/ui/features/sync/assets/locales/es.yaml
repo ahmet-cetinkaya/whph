@@ -112,6 +112,9 @@ sync:
     mode_title: Modo servidor
     mode_inactive: Servidor inactivo
     per_device: "El modo servidor ahora se configura en cada dispositivo. Actívalo aquí si lo quieres."
+    limits: "Android aún puede detener el modo servidor si el teléfono está quieto y sin cargar, o mediante el gestor de batería del teléfono. También se detiene si cierras WHPH deslizándolo."
+    notifications_off: "Las notificaciones están desactivadas, así que no verás el botón de detener. Puedes desactivar el modo servidor aquí."
+    battery_settings: "Ajustes de batería"
   manual:
     connection: Conexión manual
     ip_address: Dirección IP

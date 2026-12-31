@@ -116,6 +116,9 @@ sync:
     mode_title: Modalità server
     mode_inactive: Server inattivo
     per_device: "La modalità server ora si imposta per ogni dispositivo. Attivala qui se la vuoi."
+    limits: "Android può comunque interrompere la modalità server quando il telefono è fermo e non in carica, oppure tramite la gestione batteria del telefono. Si interrompe anche se chiudi WHPH con uno scorrimento."
+    notifications_off: "Le notifiche sono disattivate, quindi non vedrai il pulsante di interruzione. Puoi disattivare la modalità server qui."
+    battery_settings: "Impostazioni batteria"
   manual:
     connection: Connessione manuale
     ip_address: Indirizzo IP

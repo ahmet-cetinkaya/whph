@@ -8,7 +8,7 @@
     name="habits_widget_description"
   >Track and complete your daily habits</string>
     <string name="notification_action_mark_done">Mark Done</string>
-    <string name="sync_service_title">Sync is running</string>
     <string name="sync_service_text">WHPH stays active to sync with your paired devices.</string>
     <string name="sync_service_stop">Stop</string>
+    <string name="sync_channel_name">Background sync</string>
 </resources>

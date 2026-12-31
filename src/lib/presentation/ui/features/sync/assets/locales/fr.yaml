@@ -120,6 +120,9 @@ sync:
     mode_title: Mode serveur
     mode_inactive: Serveur inactif
     per_device: "Le mode serveur se règle désormais appareil par appareil. Activez-le ici si vous le souhaitez."
+    limits: "Android peut tout de même arrêter le mode serveur quand le téléphone reste immobile et débranché, ou via le gestionnaire de batterie du téléphone. Balayer WHPH pour le fermer l'arrête aussi."
+    notifications_off: "Les notifications sont désactivées, vous ne verrez donc pas le bouton d'arrêt. Vous pouvez désactiver le mode serveur ici."
+    battery_settings: "Réglages de la batterie"
   manual:
     connection: Connexion manuelle
     ip_address: Adresse IP

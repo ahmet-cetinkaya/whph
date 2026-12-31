@@ -86,6 +86,9 @@ sync:
     mode_title: 服务器模式
     mode_inactive: 服务器未激活
     per_device: "服务器模式现在按设备单独设置。如需使用，请在此开启。"
+    limits: "当手机静置且未充电时，或受手机电池管理功能影响时，Android 仍可能停止服务器模式。划掉 WHPH 也会使其停止。"
+    notifications_off: "通知已关闭，因此看不到停止按钮。可在此关闭服务器模式。"
+    battery_settings: "电池设置"
   manual:
     connection: 手动连接
     ip_address: IP 地址
