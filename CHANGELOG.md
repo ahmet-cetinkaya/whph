@@ -12,7 +12,7 @@ and this project adheres to
 
 ### Fixed
 - Fixed new tasks and habits no longer being added once a list had grown to about 190 items; update all your devices to 0.24.5, until then they do not sync with each other
-- Fixed Android reminders being lost after a restart of the phone, until the app was opened, when exact alarms are not allowed
+- Fixed Android reminders being lost after a restart of the phone, until the app was opened, when exact alarms are not allowed; such reminders can come late
 
 ## [0.24.4] - 2026-10-04
 
