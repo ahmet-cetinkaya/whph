@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/tags/services/abstraction/i_tag_repository.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_tag_repository.dart';
@@ -51,9 +52,7 @@ class GetListTaskTagsQueryHandler implements IRequestHandler<GetListTaskTagsQuer
     PaginatedList<TaskTag> taskTags = await _taskTagRepository.getList(
       request.pageIndex,
       request.pageSize,
-      // A restored task can still link a tag that was deleted meanwhile (0004/FR-016).
-      customWhereFilter: CustomWhereFilter(
-          "task_id = ? AND tag_id IN (SELECT id FROM tag_table WHERE deleted_date IS NULL)", [request.taskId]),
+      customWhereFilter: CustomWhereFilter("task_id = ? AND ${liveTagCondition()}", [request.taskId]),
       customOrder: [CustomOrder(field: 'tag_order', direction: SortDirection.asc)],
     );
 

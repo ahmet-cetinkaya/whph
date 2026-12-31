@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'package:drift/drift.dart';
 import 'package:whph/core/application/features/tags/services/abstraction/i_tag_tag_repository.dart';
 import 'package:acore/acore.dart';
@@ -40,16 +41,21 @@ class DriftTagTagRepository extends DriftBaseRepository<TagTag, String, TagTagTa
     );
   }
 
+  static final String _bothTagsLive =
+      '${liveTagCondition('primary_tag_id')} AND ${liveTagCondition('secondary_tag_id')}';
+
   @override
   Future<PaginatedList<TagTag>> getListByPrimaryTagId(String id, int pageIndex, int pageSize) async {
     final query = database.select(table)
       ..where((t) => t.primaryTagId.equals(id) & t.deletedDate.isNull())
+      ..where((t) => CustomExpression<bool>(_bothTagsLive))
       ..orderBy([(t) => OrderingTerm.asc(t.secondaryTagId)])
       ..limit(pageSize, offset: pageIndex * pageSize);
     final result = await query.get();
 
     final count = await (database.customSelect(
-      'SELECT COUNT(*) AS count FROM ${table.actualTableName} WHERE primary_tag_id = ? AND deleted_date IS NULL',
+      'SELECT COUNT(*) AS count FROM ${table.actualTableName} WHERE primary_tag_id = ? AND deleted_date IS NULL '
+      'AND $_bothTagsLive',
       variables: [Variable.withString(id)],
       readsFrom: {table},
     ).getSingleOrNull());

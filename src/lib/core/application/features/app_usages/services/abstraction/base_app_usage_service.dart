@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
@@ -128,7 +129,7 @@ abstract class BaseAppUsageService implements IAppUsageService {
 
   Future<void> _applyTagRules(AppUsage appUsage) async {
     // Get all active rules
-    final rules = await _appUsageTagRuleRepository.getAll();
+    final rules = await _appUsageTagRuleRepository.getAll(customWhereFilter: CustomWhereFilter(liveTagCondition(), []));
 
     for (final rule in rules) {
       try {

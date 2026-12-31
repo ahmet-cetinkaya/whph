@@ -1,3 +1,4 @@
+import 'package:whph/core/application/features/tags/constants/tag_query_conditions.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_tags_repository.dart';
 import 'package:whph/core/application/features/tags/services/abstraction/i_tag_repository.dart';
@@ -50,7 +51,7 @@ class GetListHabitTagsQueryHandler implements IRequestHandler<GetListHabitTagsQu
     PaginatedList<HabitTag> habitTags = await _habitTagRepository.getList(
       request.pageIndex,
       request.pageSize,
-      customWhereFilter: CustomWhereFilter("habit_id = ?", [request.habitId]),
+      customWhereFilter: CustomWhereFilter("habit_id = ? AND ${liveTagCondition()}", [request.habitId]),
       customOrder: [CustomOrder(field: 'tag_order', direction: SortDirection.asc)],
     );
 
