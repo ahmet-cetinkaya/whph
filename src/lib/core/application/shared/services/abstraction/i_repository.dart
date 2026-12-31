@@ -8,6 +8,10 @@ abstract class IRepository<T extends acore.BaseEntity<TId>, TId> extends acore.I
   /// This is more efficient than calling update() multiple times.
   Future<void> updateMultiple(List<T> items);
 
+  /// [updateMultiple] for new list positions only: the items keep their modification date, so that a sync does
+  /// not let this device's copy of their other fields win over a newer edit made elsewhere.
+  Future<void> updatePositions(List<T> items);
+
   /// D5: insert-or-revive for deterministic-id creations. A soft-deleted row
   /// with the same id is revived (`deleted_date = NULL`) and its synced
   /// columns refreshed, so the capture trigger writes a `~` revival cell.

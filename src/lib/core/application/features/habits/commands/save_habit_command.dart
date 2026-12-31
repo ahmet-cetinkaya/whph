@@ -1,4 +1,5 @@
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_repository.dart';
 import 'package:whph/core/application/features/habits/services/i_habit_events.dart';
 import 'package:whph/core/application/shared/utils/key_helper.dart';
@@ -107,16 +108,12 @@ class SaveHabitCommandHandler implements IRequestHandler<SaveHabitCommand, SaveH
 
       await _habitRepository.update(habit);
     } else {
-      // Get the last habit to determine the order
-      final lastHabits = await _habitRepository.getList(
-        0,
-        1,
-        customWhereFilter: CustomWhereFilter("deleted_date IS NULL", []),
-        customOrder: [CustomOrder(field: "order", direction: SortDirection.desc)],
+      final newOrder = await appendOrderRank<Habit>(
+        _habitRepository,
+        siblings: CustomWhereFilter('deleted_date IS NULL', const []),
+        orderOf: (habit) => habit.order,
+        setOrder: (habit, order) => habit.order = order,
       );
-
-      final lastOrder = lastHabits.items.isNotEmpty ? lastHabits.items.first.order : null;
-      final newOrder = OrderRank.neighborRank(beforeOrder: lastOrder, afterOrder: null);
 
       // Create habit with default values
       habit = Habit(

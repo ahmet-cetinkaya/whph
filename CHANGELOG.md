@@ -12,6 +12,7 @@ and this project adheres to
 - You can now type the estimated time: tap the highlighted number on a wheel of the picker to enter it with the keyboard
 
 ### Fixed
+- Fixed new tasks and habits no longer being added once a list had grown to about 190 items
 - Fixed the task status list loading forever when you open it
 - Fixed browser tabs whose titles contain a comma being counted as separate apps in App Usages on desktop
 - Fixed completing a habit adding its estimated time on top of the time you already logged that day

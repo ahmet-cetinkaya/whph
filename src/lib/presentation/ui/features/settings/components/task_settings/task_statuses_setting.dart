@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:acore/acore.dart' hide Container;
 import 'package:flutter/material.dart';
 import 'package:mediatr/mediatr.dart';
+import 'package:whph/core/application/shared/utils/order_append.dart';
 import 'package:whph/core/application/features/tasks/commands/delete_task_status_command.dart';
 import 'package:whph/core/application/features/tasks/commands/reorder_task_statuses_command.dart';
 import 'package:whph/core/application/features/tasks/commands/save_task_status_command.dart';
@@ -215,7 +216,7 @@ class _TaskStatusesSettingState extends State<TaskStatusesSetting> {
       operation: () => _mediator.send<SaveTaskStatusCommand, SaveTaskStatusCommandResponse>(
         SaveTaskStatusCommand(
           name: newName,
-          order: OrderRank.neighborRank(beforeOrder: lastOrder, afterOrder: null),
+          order: rankAfter(lastOrder) ?? lastOrder!,
         ),
       ),
       onSuccess: (_) => _load(),
