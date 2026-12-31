@@ -102,7 +102,7 @@ trust (café Wi-Fi, shared LAN).
 | Stolen QR code | One-time 128-bit token, 5-minute expiry, consumed only after a passing `XXpsk3` handshake. Pairing handshakes are rate-limited per source address. |
 | Man-in-the-middle during LAN-scan or manual pairing | Commit-reveal 6-digit code (SAS) that both screens must confirm. |
 | Removed or lost device | Revocation records with per-origin cutoffs, then a new epoch key; the removed device cannot read later changes (FR-026). |
-| Stranger holding connections open | The server has 10 slots, at most 5 per address. Connections without a sub-protocol (`device_info` and older releases) get at most 3 of them, 2 per address, and end after 30 seconds. |
+| Stranger holding connections open | The server has 10 slots, at most 5 per address. Connections without a sub-protocol (`device_info` and older releases) get at most 3 of them, 2 per address, and end after 30 seconds. A sync or pairing connection has 10 seconds in total to finish its handshake. When all slots are taken, an address with no unfinished handshake gets the slot of the oldest unfinished one from the address that has the most of them. |
 | Secrets leaking through export or logs | Key file and sync ledger are never in exports or logs; tests scan the DB, logs and export for key bytes (FR-027). |
 
 The server also refuses connections whose source address is not a private LAN

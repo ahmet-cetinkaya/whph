@@ -24,6 +24,14 @@ const String lanPairingSubprotocol = 'whph-pair.1';
 /// much it keeps sending.
 const Duration legacyConnectionLifetime = Duration(seconds: 30);
 
+/// Total time a sync or pairing connection has to finish its handshake.
+const Duration lanHandshakeDeadline = Duration(seconds: 10);
+
+/// Frames a responder reads until the peer is authenticated: Noise messages 1
+/// and 3, and for pairing the mode byte before them.
+const int _syncHandshakeFrames = 2;
+const int _pairingHandshakeFrames = 3;
+
 const String _component = 'LanSyncServer';
 
 /// Consolidated LAN server (D7, D10): one WebSocket listener for sync
@@ -39,7 +47,7 @@ class LanSyncServer implements ISyncServerControl {
   final int _requestedPort;
   final InternetAddress _bindAddress;
   final bool Function(String address) _isAllowedSource;
-  final Duration _firstFrameTimeout;
+  final Duration _handshakeDeadline;
   final Duration _idleFrameTimeout;
   final Duration _legacyLifetime;
   final Set<WebSocket> _sockets = {};
@@ -54,7 +62,7 @@ class LanSyncServer implements ISyncServerControl {
     int port = lanSyncPort,
     InternetAddress? bindAddress,
     bool Function(String address)? isAllowedSource,
-    Duration firstFrameTimeout = defaultFirstFrameTimeout,
+    Duration handshakeDeadline = lanHandshakeDeadline,
     Duration idleFrameTimeout = defaultIdleFrameTimeout,
     Duration legacyLifetime = legacyConnectionLifetime,
   })  : _host = host,
@@ -67,7 +75,7 @@ class LanSyncServer implements ISyncServerControl {
         _requestedPort = port,
         _bindAddress = bindAddress ?? InternetAddress.anyIPv4,
         _isAllowedSource = isAllowedSource ?? NetworkUtils.isPrivateIP,
-        _firstFrameTimeout = firstFrameTimeout,
+        _handshakeDeadline = handshakeDeadline,
         _idleFrameTimeout = idleFrameTimeout,
         _legacyLifetime = legacyLifetime;
 
@@ -127,7 +135,8 @@ class LanSyncServer implements ISyncServerControl {
       return _refuse(request, HttpStatus.tooManyRequests);
     }
     final isLegacy = protocol == null;
-    final isAdmitted = isLegacy ? _limits.tryAdmitLegacy(source) : _limits.tryAdmit(source);
+    final pending = isLegacy ? null : _limits.tryAdmitPending(source);
+    final isAdmitted = isLegacy ? _limits.tryAdmitLegacy(source) : pending != null;
     if (!isAdmitted) return _refuse(request, HttpStatus.serviceUnavailable);
     try {
       final socket = await WebSocketTransformer.upgrade(
@@ -139,14 +148,18 @@ class LanSyncServer implements ISyncServerControl {
       );
       _sockets.add(socket);
       try {
-        await _serveSocket(socket, protocol, source);
+        if (pending == null) {
+          await _serveLegacy(socket, source);
+        } else {
+          await _serveSession(socket, protocol!, pending);
+        }
       } finally {
         _sockets.remove(socket);
       }
     } on Object catch (error) {
       Logger.debug('LAN connection ended: ${error.runtimeType}', component: _component);
     } finally {
-      isLegacy ? _limits.releaseLegacy(source) : _limits.release(source);
+      pending == null ? _limits.releaseLegacy(source) : _limits.releasePending(pending);
     }
   }
 
@@ -165,21 +178,33 @@ class LanSyncServer implements ISyncServerControl {
     await request.response.close();
   }
 
-  Future<void> _serveSocket(WebSocket socket, String? protocol, String source) async {
-    if (protocol == null) return _serveLegacy(socket, source);
+  Future<void> _serveSession(
+    WebSocket socket,
+    String protocol,
+    LanPendingConnection pending,
+  ) async {
+    final isPairing = protocol == lanPairingSubprotocol;
+    late final Timer deadline;
     final transport = WebSocketSyncTransport(
       socket,
-      firstFrameTimeout: _firstFrameTimeout,
       idleFrameTimeout: _idleFrameTimeout,
+      handshakeFrames: isPairing ? _pairingHandshakeFrames : _syncHandshakeFrames,
+      onHandshakeRead: () {
+        deadline.cancel();
+        _limits.keep(pending);
+      },
     );
+    deadline = Timer(_handshakeDeadline, () => unawaited(transport.close()));
+    pending.closeWith(() => unawaited(transport.close()));
     try {
-      if (protocol == lanPairingSubprotocol) {
-        await _host.pair(transport, source);
+      if (isPairing) {
+        await _host.pair(transport, pending.source);
       } else {
-        final result = await _host.respond(transport, source);
+        final result = await _host.respond(transport, pending.source);
         Logger.debug('LAN session ended: ${result.runtimeType}', component: _component);
       }
     } finally {
+      deadline.cancel();
       await transport.close();
     }
   }

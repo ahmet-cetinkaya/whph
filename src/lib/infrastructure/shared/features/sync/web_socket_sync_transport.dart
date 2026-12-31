@@ -19,19 +19,26 @@ class WebSocketSyncTransport implements ISyncTransport {
   final WebSocket _socket;
   final Duration _firstFrameTimeout;
   final Duration _idleFrameTimeout;
+  final int _handshakeFrames;
+  final void Function()? _onHandshakeRead;
   final Queue<Uint8List> _inbox = Queue();
   final Queue<Completer<Uint8List>> _waiting = Queue();
   late final StreamSubscription<dynamic> _subscription;
   bool _closed = false;
   bool _remoteDone = false;
   int _framesReceived = 0;
+  int _framesHandedOut = 0;
 
   WebSocketSyncTransport(
     this._socket, {
     Duration firstFrameTimeout = defaultFirstFrameTimeout,
     Duration idleFrameTimeout = defaultIdleFrameTimeout,
+    int handshakeFrames = 0,
+    void Function()? onHandshakeRead,
   })  : _firstFrameTimeout = firstFrameTimeout,
-        _idleFrameTimeout = idleFrameTimeout {
+        _idleFrameTimeout = idleFrameTimeout,
+        _handshakeFrames = handshakeFrames,
+        _onHandshakeRead = onHandshakeRead {
     _subscription = _socket.listen(_onMessage, onDone: _onRemoteDone, onError: (_) => _onRemoteDone());
   }
 
@@ -49,8 +56,16 @@ class WebSocketSyncTransport implements ISyncTransport {
     }
   }
 
+  /// Calls `onHandshakeRead` once the reader has taken `handshakeFrames` frames.
+  /// Frames that only arrived do not count: the reader may still be busy.
   @override
   Future<Uint8List> receive() async {
+    final frame = await _nextFrame();
+    if (++_framesHandedOut == _handshakeFrames) _onHandshakeRead?.call();
+    return frame;
+  }
+
+  Future<Uint8List> _nextFrame() async {
     if (_inbox.isNotEmpty) return _inbox.removeFirst();
     if (_closed || _remoteDone) throw const TransportClosedException();
     final waiter = Completer<Uint8List>();
