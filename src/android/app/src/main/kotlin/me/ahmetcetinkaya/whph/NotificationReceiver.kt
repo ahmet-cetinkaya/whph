@@ -178,20 +178,7 @@ class NotificationReceiver : BroadcastReceiver() {
                 android.app.PendingIntent.FLAG_IMMUTABLE,
             )
 
-          // Reschedule the alarm
-          if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-            alarmManager.setExactAndAllowWhileIdle(
-              android.app.AlarmManager.RTC_WAKEUP,
-              notificationData.triggerTime,
-              pendingIntent,
-            )
-          } else {
-            alarmManager.setExact(
-              android.app.AlarmManager.RTC_WAKEUP,
-              notificationData.triggerTime,
-              pendingIntent,
-            )
-          }
+          alarmManager.setReminder(notificationData.triggerTime, pendingIntent)
 
           rescheduledCount++
           Log.d(
