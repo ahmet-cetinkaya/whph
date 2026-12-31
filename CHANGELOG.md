@@ -11,6 +11,7 @@ and this project adheres to
 ### Added
 - Added a Trash for tasks (Tasks menu): see deleted tasks and restore them with their subtasks, tags and logged time, including ones deleted by earlier versions
 - Added Undo after deleting a task: for 10 seconds you can bring it back with its subtasks, tags and logged time
+- You can now shrink the Tasks and Habits widgets on Android to 2x2
 
 ### Changed
 - You can now type the estimated time: tap the highlighted number on a wheel of the picker to enter it with the keyboard

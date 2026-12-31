@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Bundle
 import android.util.Log
 import android.widget.RemoteViews
 import es.antonborri.home_widget.HomeWidgetPlugin
@@ -24,6 +25,15 @@ class WhphHabitsWidgetProvider : AppWidgetProvider() {
     for (appWidgetId in appWidgetIds) {
       updateAppWidget(context, appWidgetManager, appWidgetId)
     }
+  }
+
+  override fun onAppWidgetOptionsChanged(
+    context: Context,
+    appWidgetManager: AppWidgetManager,
+    appWidgetId: Int,
+    newOptions: Bundle,
+  ) {
+    updateAppWidget(context, appWidgetManager, appWidgetId)
   }
 
   override fun onReceive(context: Context, intent: Intent) {
@@ -100,6 +110,11 @@ class WhphHabitsWidgetProvider : AppWidgetProvider() {
       views.setTextViewText(R.id.habits_widget_title, habitsTitle)
       views.setTextViewText(R.id.habits_empty_view, noPendingHabits)
       views.setTextViewText(R.id.habits_widget_timestamp, todayLabel)
+      views.setViewVisibility(
+        R.id.habits_widget_timestamp,
+        if (appWidgetManager.isNarrowWidget(appWidgetId)) android.view.View.GONE
+        else android.view.View.VISIBLE,
+      )
 
       // Set up click to open app only on header area
       val mainIntent = Intent(context, MainActivity::class.java)
