@@ -27,7 +27,7 @@ jobs:
   # Builds and tests the image with a read-only token: the test runs package code, which must not be able to
   # publish. The tested image goes to the push job as an artifact, so it is never rebuilt.
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
@@ -154,7 +154,7 @@ jobs:
   # Runs no repository code: it only loads the tested image and pushes its tags.
   push:
     needs: build-and-test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # One push per tag at a time. Job-level concurrency cannot read env, so the expression is repeated.
     concurrency:
       group: sync-relay-image-${{ inputs.tag || github.event.release.tag_name }}
