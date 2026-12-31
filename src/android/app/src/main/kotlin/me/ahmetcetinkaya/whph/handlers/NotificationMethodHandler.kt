@@ -12,6 +12,7 @@ import me.ahmetcetinkaya.whph.Constants
 import me.ahmetcetinkaya.whph.NotificationHelper
 import me.ahmetcetinkaya.whph.NotificationReceiver
 import me.ahmetcetinkaya.whph.ReminderTracker
+import me.ahmetcetinkaya.whph.setReminder
 
 /**
  * Handler for notification-related method channel operations. Provides methods for showing,
@@ -126,37 +127,7 @@ class NotificationMethodHandler(private val context: Context) {
         return false
       }
 
-      // Check exact alarm permission for Android 12+
-      val canScheduleExactAlarms =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-          alarmManager.canScheduleExactAlarms()
-        } else {
-          true
-        }
-
-      Log.d(TAG, "  - Can schedule exact alarms: $canScheduleExactAlarms")
-
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        if (canScheduleExactAlarms) {
-          alarmManager.setExactAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            triggerTimeMillis,
-            pendingIntent,
-          )
-          Log.d(TAG, "  - Used: setExactAndAllowWhileIdle")
-        } else {
-          // Fallback for devices without exact alarm permission
-          alarmManager.setAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            triggerTimeMillis,
-            pendingIntent,
-          )
-          Log.d(TAG, "  - Used: setAndAllowWhileIdle (fallback)")
-        }
-      } else {
-        alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerTimeMillis, pendingIntent)
-        Log.d(TAG, "  - Used: setExact")
-      }
+      alarmManager.setReminder(triggerTimeMillis, pendingIntent)
 
       // Track the reminder for pattern-based cancellation
       // Extract metadata from the payload if present

@@ -17,6 +17,7 @@ and this project adheres to
 
 ### Fixed
 - Fixed reminders of subtasks still appearing after their parent task was deleted
+- Fixed Android reminders being lost after a restart of the phone, until the app was opened, when exact alarms are not allowed
 - Fixed tag lists and app usage tag rules failing to load after one of their tags was deleted, and apps still getting a deleted tag from its rules
 - Fixed app usage tag rules failing to load when filtered by tag
 - Fixed new tasks and habits no longer being added once a list had grown to about 190 items
