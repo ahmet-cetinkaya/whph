@@ -21,11 +21,16 @@ and this project adheres to
 - Fixed notifications of the Flathub version not showing when their text had an apostrophe, and backslashes getting lost in them
 - Fixed tag lists and app usage tag rules failing to load after one of their tags was deleted, and apps still getting a deleted tag from its rules
 - Fixed app usage tag rules failing to load when filtered by tag
-- Fixed new tasks and habits no longer being added once a list had grown to about 190 items
 - Fixed the task status list loading forever when you open it
 - Fixed browser tabs whose titles contain a comma being counted as separate apps in App Usages on desktop
 - Fixed completing a habit adding its estimated time on top of the time you already logged that day
 - Fixed "Set total for day" on a habit adding to the elapsed time instead of replacing that day's total
+
+## [0.24.5] - 2026-12-31
+
+### Fixed
+- Fixed new tasks and habits no longer being added once a list had grown to about 190 items; update all your devices to 0.24.5, until then they do not sync with each other
+- Fixed Android reminders being lost after a restart of the phone, until the app was opened, when exact alarms are not allowed; such reminders can come late
 
 ## [0.24.4] - 2026-10-04
 
@@ -1807,7 +1812,8 @@ and this project adheres to
 - Add scroll controllers to today page
 - Fix hasNext logic in PaginatedList
 
-[unreleased]: https://github.com/ahmet-cetinkaya/whph/compare/v0.24.4...HEAD
+[unreleased]: https://github.com/ahmet-cetinkaya/whph/compare/v0.24.5...HEAD
+[0.24.5]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.5
 [0.24.4]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.4
 [0.24.3]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.3
 [0.24.2]: https://github.com/ahmet-cetinkaya/whph/releases/tag/v0.24.2
