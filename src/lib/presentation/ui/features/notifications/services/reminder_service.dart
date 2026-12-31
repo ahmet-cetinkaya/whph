@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
+import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
+import 'package:whph/core/application/features/sync/models/sync_status.dart';
 import 'package:whph/core/domain/shared/utils/logger.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/habits/queries/get_habit_query.dart';
@@ -31,6 +35,9 @@ class ReminderService {
   final ITranslationService _translationService;
   final INotificationPayloadHandler _notificationPayloadHandler;
   final IReminderCalculationService _reminderCalculationService;
+  final SyncProgressTracker? _syncProgress;
+  final ITaskRepository? _taskRepository;
+  StreamSubscription<SyncStatus>? _syncStatusSubscription;
   late final NotificationTranslationService _notificationTranslationService;
 
   ReminderService(
@@ -40,8 +47,11 @@ class ReminderService {
     this._habitsService,
     this._translationService,
     this._notificationPayloadHandler,
-    this._reminderCalculationService,
-  ) {
+    this._reminderCalculationService, {
+    SyncProgressTracker? syncProgress,
+    ITaskRepository? taskRepository,
+  })  : _syncProgress = syncProgress,
+        _taskRepository = taskRepository {
     _notificationTranslationService = NotificationTranslationService(_translationService);
   }
 
@@ -60,11 +70,39 @@ class ReminderService {
     _habitsService.onHabitRecordAdded.addListener(_handleHabitRecordAdded);
     _habitsService.onHabitRecordRemoved.addListener(_handleHabitRecordRemoved);
 
+    // A deletion received from a paired device leaves the scheduled reminder in
+    // place, so reminders of deleted tasks are cancelled when a session ends.
+    _syncStatusSubscription = _syncProgress?.changes
+        .where((status) => status.state == SyncState.idle)
+        .listen((_) => unawaited(_cancelRemindersOfDeletedTasks()));
+
     await _scheduleExistingHabitReminders();
     await _scheduleExistingTaskReminders();
   }
 
+  Future<void> _cancelRemindersOfDeletedTasks() async {
+    final repository = _taskRepository;
+    if (repository == null) return;
+    try {
+      final now = DateTime.now().toUtc();
+      final deleted = await repository.getAll(
+        includeDeleted: true,
+        customWhereFilter:
+            CustomWhereFilter('deleted_date IS NOT NULL AND (planned_date > ? OR deadline_date > ?)', [now, now]),
+      );
+      for (final task in deleted) {
+        // Read again: an Undo may have brought the task back since the list was read.
+        final current = await repository.getById(task.id, includeDeleted: true);
+        if (current?.isDeleted ?? false) await cancelTaskReminders(task.id);
+      }
+    } catch (error, stackTrace) {
+      Logger.error('ReminderService: Could not cancel reminders of deleted tasks',
+          error: error, stackTrace: stackTrace);
+    }
+  }
+
   void dispose() {
+    unawaited(_syncStatusSubscription?.cancel());
     _tasksService.onTaskCreated.removeListener(_handleTaskCreated);
     _tasksService.onTaskUpdated.removeListener(_handleTaskUpdated);
     _tasksService.onTaskDeleted.removeListener(_handleTaskDeleted);

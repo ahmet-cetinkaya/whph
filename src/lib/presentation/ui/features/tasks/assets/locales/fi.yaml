@@ -21,9 +21,12 @@ tasks:
       weekend: Viikonloppu
       next_weekday: Seuraava arkipäivä
   delete:
+    done: "”{title}” poistettu"
     error: Odottamaton virhe poistaessa tehtävää.
     message: Oletko varma että haluat poistaa tämän tehtävän?
     title: Poista Tehtävä
+    undo: "Kumoa"
+    undo_error: "Kumoaminen epäonnistui. Tehtävä on yhä poistettu."
   details:
     completed_date:
       label: Valmistumispäivä

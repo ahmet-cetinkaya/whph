@@ -1,3 +1,10 @@
+import 'dart:async';
+
+import 'package:whph/core/application/features/tasks/commands/undo_task_deletion_command.dart';
+import 'package:whph/core/application/features/tasks/models/task_deletion.dart';
+import 'package:whph/core/domain/shared/utils/logger.dart';
+import 'package:whph/presentation/ui/features/tasks/components/task_undo_offers.dart';
+import 'package:whph/presentation/ui/shared/utils/overlay_notification_helper.dart';
 import 'package:flutter/material.dart';
 import 'package:mediatr/mediatr.dart';
 import 'package:whph/core/application/features/tasks/commands/delete_task_command.dart';
@@ -33,12 +40,15 @@ class _TaskDeleteButtonState extends State<TaskDeleteButton> {
   final ITranslationService _translationService = container.resolve<ITranslationService>();
 
   Future<void> _deleteTask(BuildContext context) async {
+    // Taken before the delete: the page that holds this button closes after it.
+    final overlay = Overlay.of(context, rootOverlay: true);
     await AsyncErrorHandler.executeVoid(
       context: context,
       errorMessage: _translationService.translate(TaskTranslationKeys.taskDeleteError),
       operation: () async {
         final command = DeleteTaskCommand(id: widget.taskId);
-        await _mediator.send(command);
+        final response = await _mediator.send<DeleteTaskCommand, DeleteTaskCommandResponse>(command);
+        _offerUndo(overlay, response.deletion);
       },
       onSuccess: () {
         // Notify task deleted with task ID as non-nullable parameter
@@ -48,6 +58,30 @@ class _TaskDeleteButtonState extends State<TaskDeleteButton> {
         }
       },
     );
+  }
+
+  void _offerUndo(OverlayState overlay, TaskDeletion deletion) {
+    TaskUndoOffers.show(
+      overlay,
+      message:
+          _translationService.translate(TaskTranslationKeys.taskDeletedMessage, namedArgs: {'title': deletion.title}),
+      undoLabel: _translationService.translate(TaskTranslationKeys.taskDeleteUndo),
+      onUndo: () => unawaited(_undo(overlay, deletion)),
+    );
+  }
+
+  Future<void> _undo(OverlayState overlay, TaskDeletion deletion) async {
+    try {
+      await _mediator
+          .send<UndoTaskDeletionCommand, UndoTaskDeletionCommandResponse>(UndoTaskDeletionCommand(deletion: deletion));
+    } catch (error, stackTrace) {
+      Logger.error('Could not undo a task deletion', error: error, stackTrace: stackTrace);
+      if (!overlay.mounted) return;
+      OverlayNotificationHelper.showError(
+        context: overlay.context,
+        message: _translationService.translate(TaskTranslationKeys.taskDeleteUndoError),
+      );
+    }
   }
 
   Future<void> _confirmDelete(BuildContext context) async {

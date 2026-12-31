@@ -21,9 +21,12 @@ tasks:
       weekend: Weekend
       next_weekday: Następny dzień roboczy
   delete:
+    done: "Usunięto „{title}”"
     error: Wystąpił nieoczekiwany błąd podczas usuwania zadania.
     message: Czy na pewno chcesz usunąć to zadanie?
     title: Usuń zadanie
+    undo: "Cofnij"
+    undo_error: "Nie udało się cofnąć. Zadanie pozostaje usunięte."
   details:
     completed_date:
       label: Data ukończenia

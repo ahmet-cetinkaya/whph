@@ -21,9 +21,12 @@ tasks:
       weekend: Fim de semana
       next_weekday: Próximo dia útil
   delete:
+    done: "“{title}” excluída"
     error: Erro inesperado ocorreu ao excluir tarefa.
     message: Tem certeza de que deseja excluir esta tarefa?
     title: Excluir Tarefa
+    undo: "Desfazer"
+    undo_error: "Não foi possível desfazer. A tarefa continua excluída."
   details:
     completed_date:
       label: Data de conclusão

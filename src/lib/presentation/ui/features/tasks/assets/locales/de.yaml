@@ -21,9 +21,12 @@ tasks:
       weekend: Wochenende
       next_weekday: Nächster Arbeitstag
   delete:
+    done: "„{title}“ gelöscht"
     error: Unerwarteter Fehler beim Löschen der Aufgabe.
     message: Sind Sie sicher, dass Sie diese Aufgabe löschen möchten?
     title: Aufgabe löschen
+    undo: "Rückgängig"
+    undo_error: "Rückgängig machen ist fehlgeschlagen. Die Aufgabe bleibt gelöscht."
   details:
     completed_date:
       label: Abschlussdatum

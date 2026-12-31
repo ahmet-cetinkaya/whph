@@ -21,9 +21,12 @@ tasks:
       weekend: 周末
       next_weekday: 下一个工作日
   delete:
+    done: "已删除“{title}”"
     error: 删除任务时发生意外错误。
     message: 您确定要删除此任务吗？
     title: 删除任务
+    undo: "撤销"
+    undo_error: "撤销失败。任务仍处于删除状态。"
   details:
     completed_date:
       label: 完成日期

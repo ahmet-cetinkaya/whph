@@ -21,9 +21,12 @@ tasks:
       weekend: Weekend
       next_weekday: Volgende werkdag
   delete:
+    done: "„{title}” verwijderd"
     error: Onverwachte fout opgetreden bij het verwijderen van taak.
     message: Weet je zeker dat je deze taak wilt verwijderen?
     title: Taak Verwijderen
+    undo: "Ongedaan maken"
+    undo_error: "Ongedaan maken mislukt. De taak is nog steeds verwijderd."
   details:
     completed_date:
       label: Voltooiingsdatum

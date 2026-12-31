@@ -21,9 +21,12 @@ tasks:
       weekend: Weekend
       next_weekday: Următoarea zi lucrătoare
   delete:
+    done: "„{title}” a fost ștearsă"
     error: Eroare neașteptată la ștergerea sarcinii.
     message: Ești sigur că vrei să ștergi această sarcină?
     title: Șterge Sarcină
+    undo: "Anulează"
+    undo_error: "Anularea a eșuat. Sarcina este în continuare ștearsă."
   details:
     completed_date:
       label: Data finalizării

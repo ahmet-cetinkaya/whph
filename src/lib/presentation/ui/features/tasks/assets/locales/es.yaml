@@ -21,9 +21,12 @@ tasks:
       weekend: Fin de semana
       next_weekday: Próximo día laboral
   delete:
+    done: "«{title}» eliminada"
     error: Error inesperado al eliminar la tarea.
     message: ¿Estás seguro de que quieres eliminar esta tarea?
     title: Eliminar tarea
+    undo: "Deshacer"
+    undo_error: "No se pudo deshacer. La tarea sigue eliminada."
   details:
     completed_date:
       label: Fecha de finalización

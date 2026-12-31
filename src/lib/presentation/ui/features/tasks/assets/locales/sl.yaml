@@ -21,9 +21,12 @@ tasks:
       weekend: Konec tedna
       next_weekday: Naslednji delovni dan
   delete:
+    done: "Opravilo »{title}« izbrisano"
     error: Nepričakovana napaka pri brisanju naloge.
     message: Ste prepričani, da želite izbrisati to nalogo?
     title: Izbriši Nalogo
+    undo: "Razveljavi"
+    undo_error: "Razveljavitev ni uspela. Opravilo je še vedno izbrisano."
   details:
     completed_date:
       label: Datum dokončanja

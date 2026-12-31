@@ -21,9 +21,12 @@ tasks:
       weekend: Helg
       next_weekday: Neste virkedag
   delete:
+    done: "«{title}» slettet"
     error: Uventet feil oppstod under sletting av oppgave.
     message: Er du sikker på at du vil slette denne oppgaven?
     title: Slett Oppgave
+    undo: "Angre"
+    undo_error: "Kunne ikke angre. Oppgaven er fortsatt slettet."
   details:
     completed_date:
       label: Fullføringsdato

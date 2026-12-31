@@ -180,12 +180,16 @@ final class McpTaskActions {
     required McpBeforeCommit beforeCommit,
   }) async {
     final deletedAt = DateTime.now().toUtc();
+    final deletedIds = <String>[];
     await _transactions.run(() async {
       final task = await _requireTask(id, expectedRevision);
       await beforeCommit();
-      await _syncCascadeService.withCause('task_table', task.id, () => _deleteTaskTree(task));
+      await _syncCascadeService.withCause('task_table', task.id, () => _deleteTaskTree(task, deletedIds));
     });
-    _taskEvents.notifyTaskDeleted(id);
+    // Every removed task, not only the root: each may have a reminder to cancel.
+    for (final deletedId in deletedIds) {
+      _taskEvents.notifyTaskDeleted(deletedId);
+    }
     return deletedAt;
   }
 
@@ -591,13 +595,13 @@ final class McpTaskActions {
     }
   }
 
-  Future<void> _deleteTaskTree(Task task) async {
+  Future<void> _deleteTaskTree(Task task, List<String> deletedIds) async {
     final descendants = <Task>[
       ...await _taskRepository.getByParentTaskId(task.id),
       ...await _taskRepository.getByRecurrenceParentId(task.id),
     ];
     for (final descendant in descendants) {
-      await _deleteTaskTree(descendant);
+      await _deleteTaskTree(descendant, deletedIds);
     }
     for (final tag in await _taskTagRepository.getByTaskId(task.id)) {
       await _taskTagRepository.delete(tag);
@@ -606,5 +610,6 @@ final class McpTaskActions {
       await _taskTimeRecordRepository.delete(record);
     }
     await _taskRepository.delete(task);
+    deletedIds.add(task.id);
   }
 }

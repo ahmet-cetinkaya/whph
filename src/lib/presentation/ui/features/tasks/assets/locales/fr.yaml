@@ -21,9 +21,12 @@ tasks:
       weekend: Week-end
       next_weekday: Prochain jour ouvrable
   delete:
+    done: "« {title} » supprimée"
     error: Erreur inattendue lors de la suppression de la tâche.
     message: Êtes-vous sûr de vouloir supprimer cette tâche ?
     title: Supprimer la tâche
+    undo: "Annuler"
+    undo_error: "L'annulation a échoué. La tâche reste supprimée."
   details:
     completed_date:
       label: Date de complétion
