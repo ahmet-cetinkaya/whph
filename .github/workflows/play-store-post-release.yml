@@ -9,7 +9,7 @@ on:
 
 jobs:
   deploy-to-internal:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.name == 'Release All Platforms' && github.event.workflow_run.event == 'workflow_run') }}
     
     steps:
