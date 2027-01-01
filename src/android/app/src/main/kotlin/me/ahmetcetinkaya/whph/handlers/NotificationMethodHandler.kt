@@ -197,6 +197,9 @@ class NotificationMethodHandler(private val context: Context) {
       val notificationManager = NotificationManagerCompat.from(context)
       notificationManager.cancel(id)
 
+      // Otherwise a phone restart sets the cancelled alarm again
+      reminderTracker.untrackReminder(id)
+
       Log.d(TAG, "Successfully canceled notification with ID: $id")
       true
     } catch (e: Exception) {

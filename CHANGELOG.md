@@ -22,6 +22,8 @@ and this project adheres to
 - Fixed a paired device showing items as created on the day of the sync, which hid the history of bad habits
 - Fixed merging a backup failing when it holds an item you have deleted since
 - Fixed reminders of subtasks still appearing after their parent task was deleted
+- Fixed reminders not being set or moved for tasks and habits that arrive from a paired device
+- Fixed reminders still appearing for tasks and habits completed on a paired device
 - Fixed Linux notifications showing text with "<" or "&" wrong on desktops that read it as formatting
 - Fixed notifications of the Flathub version not showing when their text had an apostrophe, and backslashes getting lost in them
 - Fixed tag lists and app usage tag rules failing to load after one of their tags was deleted, and apps still getting a deleted tag from its rules

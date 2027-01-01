@@ -381,10 +381,12 @@ void main() {
     ));
   });
 
+  String todaysAlarmOf(String habitId) => 'habit_${habitId}_day_${DateTime.now().weekday}';
+
   // ── scheduleHabitReminder: daily target check ──
 
-  group('scheduleHabitReminder skips when daily target is already met', () {
-    test('does not schedule when daily target is met (single-occurrence habit, 1 record)', () async {
+  group('scheduleHabitReminder when daily target is already met', () {
+    test('cancels only today when daily target is met (single-occurrence habit, 1 record)', () async {
       final habit = habitWithReminder(dailyTarget: 1);
       final now = DateTime.now();
       final record = HabitRecordListItem(
@@ -397,17 +399,20 @@ void main() {
 
       await reminderService.scheduleHabitReminder(habit);
 
-      verifyNever(mockReminderService.scheduleRecurringReminder(
-        id: anyNamed('id'),
-        title: anyNamed('title'),
-        body: anyNamed('body'),
-        time: anyNamed('time'),
-        days: anyNamed('days'),
-        payload: anyNamed('payload'),
-      ));
+      verifyInOrder([
+        mockReminderService.scheduleRecurringReminder(
+          id: 'habit_habit-1',
+          title: anyNamed('title'),
+          body: anyNamed('body'),
+          time: anyNamed('time'),
+          days: anyNamed('days'),
+          payload: anyNamed('payload'),
+        ),
+        mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1')),
+      ]);
     });
 
-    test('does not schedule when daily target is met (multi-occurrence habit, 2 of 2)', () async {
+    test('cancels only today when daily target is met (multi-occurrence habit, 2 of 2)', () async {
       final habit = habitWithReminder(dailyTarget: 2);
       final now = DateTime.now();
       final records = List.generate(
@@ -422,14 +427,17 @@ void main() {
 
       await reminderService.scheduleHabitReminder(habit);
 
-      verifyNever(mockReminderService.scheduleRecurringReminder(
-        id: anyNamed('id'),
-        title: anyNamed('title'),
-        body: anyNamed('body'),
-        time: anyNamed('time'),
-        days: anyNamed('days'),
-        payload: anyNamed('payload'),
-      ));
+      verifyInOrder([
+        mockReminderService.scheduleRecurringReminder(
+          id: 'habit_habit-1',
+          title: anyNamed('title'),
+          body: anyNamed('body'),
+          time: anyNamed('time'),
+          days: anyNamed('days'),
+          payload: anyNamed('payload'),
+        ),
+        mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1')),
+      ]);
     });
 
     test('schedules when daily target is not met (multi-occurrence habit, 1 of 3)', () async {
@@ -517,7 +525,8 @@ void main() {
       triggerRecordAdded('habit-1');
       await Future.delayed(Duration.zero);
 
-      verify(mockReminderService.cancelReminders(startsWith: 'habit_habit-1')).called(1);
+      verify(mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1'))).called(1);
+      verifyNever(mockReminderService.cancelReminders(startsWith: 'habit_habit-1'));
     });
 
     test('does not cancel when daily target is not yet met', () async {
@@ -535,7 +544,7 @@ void main() {
       triggerRecordAdded('habit-1');
       await Future.delayed(Duration.zero);
 
-      verifyNever(mockReminderService.cancelReminders(startsWith: 'habit_habit-1'));
+      verifyNever(mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1')));
     });
 
     test('does nothing when habit has no reminder', () async {
@@ -585,7 +594,8 @@ void main() {
       triggerRecordAdded('habit-1');
       await Future.delayed(Duration.zero);
 
-      verify(mockReminderService.cancelReminders(startsWith: 'habit_habit-1')).called(1);
+      verify(mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1'))).called(1);
+      verifyNever(mockReminderService.cancelReminders(startsWith: 'habit_habit-1'));
     });
 
     test('handles mediator error gracefully', () async {
@@ -729,8 +739,8 @@ void main() {
 
   // ── _scheduleExistingHabitReminders: init-time skip ──
 
-  group('_scheduleExistingHabitReminders skips habits with daily target met', () {
-    test('skips habits whose daily target is already met at init', () async {
+  group('_scheduleExistingHabitReminders and the daily target', () {
+    test('cancels only today for habits whose daily target is already met at init', () async {
       final habitItem = habitListItem(id: 'habit-1', name: 'Test Habit', dailyTarget: 1);
       final habitResponse = habitWithReminder(id: 'habit-1', dailyTarget: 1);
       final now = DateTime.now();
@@ -745,14 +755,17 @@ void main() {
 
       await reminderService.initialize();
 
-      verifyNever(mockReminderService.scheduleRecurringReminder(
-        id: anyNamed('id'),
-        title: anyNamed('title'),
-        body: anyNamed('body'),
-        time: anyNamed('time'),
-        days: anyNamed('days'),
-        payload: anyNamed('payload'),
-      ));
+      verifyInOrder([
+        mockReminderService.scheduleRecurringReminder(
+          id: 'habit_habit-1',
+          title: anyNamed('title'),
+          body: anyNamed('body'),
+          time: anyNamed('time'),
+          days: anyNamed('days'),
+          payload: anyNamed('payload'),
+        ),
+        mockReminderService.cancelReminders(equals: todaysAlarmOf('habit-1')),
+      ]);
     });
 
     test('schedules habits whose daily target is not yet met at init', () async {
@@ -784,16 +797,19 @@ void main() {
   test('a finished sync cancels the reminders of deleted tasks with a date still to come', () async {
     final upcoming = DateTime.now().toUtc().add(const Duration(days: 1));
     final passed = DateTime.now().toUtc().subtract(const Duration(days: 1));
-    Future<void> addTask(String id, DateTime plannedDate, {bool isDeleted = false}) async {
-      final task = Task(id: id, createdDate: passed, title: id, plannedDate: plannedDate);
+    Task taskOf(String id, DateTime plannedDate) =>
+        Task(id: id, createdDate: passed, title: id, plannedDate: plannedDate);
+    final tasks = [
+      taskOf('deleted-upcoming', upcoming),
+      taskOf('deleted-passed', passed),
+      taskOf('live-upcoming', upcoming)
+    ];
+    for (final task in tasks) {
       await taskRepository.add(task);
-      if (isDeleted) await taskRepository.delete(task);
     }
-
-    await addTask('deleted-upcoming', upcoming, isDeleted: true);
-    await addTask('deleted-passed', passed, isDeleted: true);
-    await addTask('live-upcoming', upcoming);
     await reminderService.initialize();
+    await taskRepository.delete(tasks[0]);
+    await taskRepository.delete(tasks[1]);
     clearInteractions(mockReminderService);
 
     syncProgress
