@@ -175,6 +175,11 @@ abstract class DriftBaseRepository<TEntity extends acore.BaseEntity<TEntityId>, 
   }
 
   @override
+  Future<void> addKeepingDates(TEntity item) async {
+    await database.into(table).insert(toCompanion(item));
+  }
+
+  @override
   Future<void> update(TEntity item) async {
     try {
       item.modifiedDate = DateTime.now().toUtc();

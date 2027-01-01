@@ -47,7 +47,7 @@ class NormalizeHabitOrdersCommandHandler
 
     // Assign clean, evenly spaced orders and batch update in one transaction.
     OrderRank.assignSequential<Habit>(allHabits, setOrder: (habit, order) => habit.order = order);
-    await _habitRepository.updateMultiple(allHabits);
+    await _habitRepository.updatePositions(allHabits);
 
     return NormalizeHabitOrdersResponse(allHabits.length);
   }
