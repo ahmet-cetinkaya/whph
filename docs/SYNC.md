@@ -39,8 +39,9 @@ Dart and SQL (D1). There is no operation log.
   `~` whose value is the row's `deleted_date` (`NULL` means alive).
 - Each cell carries a clock row in `sync_clock`: `(hlc, node, origin,
   origin_seq)`. The newest `(hlc, node)` wins; ties break by the lexicographic
-  order of the member id (FR-004). Merging is commutative and idempotent, so
-  devices converge in any order.
+  order of the member id (FR-004). The one exception is the `created_date` cell,
+  where the earlier date wins whatever the clocks say. Merging is commutative and
+  idempotent, so devices converge in any order.
 - **Change capture** (D3) uses SQLite triggers generated from the table policy,
   in pure SQL, so they work on every connection and isolate. Remote changes are
   applied with `sync_state.apply_mode != 0`, which stops the triggers from

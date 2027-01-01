@@ -1,4 +1,6 @@
 // A row that reaches another device keeps the day it was created on.
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whph/core/application/features/habits/queries/get_habit_query.dart';
 import 'package:whph/core/application/features/settings/commands/import_data_command.dart';
@@ -15,16 +17,22 @@ import 'package:whph/infrastructure/persistence/features/habits/repositories/dri
 import 'package:whph/infrastructure/persistence/features/habits/repositories/drift_habits_repository.dart';
 import 'package:whph/infrastructure/persistence/features/notes/repositories/drift_note_repository.dart';
 import 'package:whph/infrastructure/persistence/features/settings/repositories/drift_settings_repository.dart';
+import 'package:whph/infrastructure/persistence/features/sync/repositories/drift_sync_change_store.dart';
 import 'package:whph/infrastructure/persistence/features/sync/services/sync_upgrade_job.dart';
 import 'package:whph/infrastructure/persistence/features/tags/repositories/drift_tag_repository.dart';
 import 'package:whph/infrastructure/persistence/features/tasks/repositories/task_repository/drift_task_repository.dart';
 import 'package:whph/infrastructure/persistence/shared/contexts/drift/drift_app_context.dart';
 import 'package:whph/main.mapper.g.dart' show initializeJsonMapper;
+import 'package:whph_sync_core/whph_sync_core.dart';
 
 import '../../../core/application/features/settings/commands/import_export_test_support.dart';
 import 'drift_sync_test_support.dart';
 
 const _habitId = 'bad-habit';
+
+/// A clock older than any a device writes during the test.
+const _oldClock = 1 << 16;
+final _remoteOrigin = OriginId(List<int>.generate(16, (i) => 0xA0 + i));
 const _datedRows = {
   'habit_table': _habitId,
   'habit_time_record_table': 'habit-time',
@@ -81,6 +89,29 @@ void main() {
     expect(await _createdDates(second), original);
   });
 
+  test('a held creation date with an older clock still replaces a later one at the retry', () async {
+    await _seedOldRows(second);
+    final earlier = await _noteCreatedDate(second) - const Duration(days: 35).inSeconds;
+    final change = _noteCell('created_date', earlier, seq: 1);
+    final store = DriftAsyncSyncStore(second.store);
+
+    expect(await store.isSuperseded(_held(change)), isFalse);
+    await _applyThroughPort(store, change);
+
+    expect(await _noteCreatedDate(second), earlier);
+  });
+
+  test('a row dated on arrival takes the creation date of a peer, even a later one', () async {
+    final store = DriftAsyncSyncStore(second.store);
+    await _applyThroughPort(store, _noteCell(CellKey.existenceCol, null, seq: 1));
+    await _applyThroughPort(store, _noteCell('title', 'Door', seq: 2));
+    final later = await _noteCreatedDate(second) + const Duration(days: 1).inSeconds;
+
+    await _applyThroughPort(store, _noteCell('created_date', later, seq: 3));
+
+    expect(await _noteCreatedDate(second), later);
+  });
+
   test('the creation dates of a restored backup reach the other device', () async {
     AppDatabase.setInstanceForTesting(first.db);
     await importBackup(readBackup024(), ImportStrategy.replace);
@@ -93,6 +124,38 @@ void main() {
     }
   });
 }
+
+Change _noteCell(String column, Object? value, {required int seq}) => Change(
+      groupId: GroupId(Uint8List(16)),
+      tbl: 'note_table',
+      pk: 'note',
+      col: column,
+      value: ChangeValue.of(value),
+      hlc: _oldClock + seq,
+      node: 'remote-node',
+      origin: _remoteOrigin,
+      originSeq: seq,
+    );
+
+OriginManifest _manifest() =>
+    OriginManifest(origin: _remoteOrigin, fromSeq: 0, toSeq: 3, hashes: const [], sig: Uint8List(64));
+
+/// [change] as it waits for a key before the retry.
+HeldEnvelope _held(Change change) => HeldEnvelope(
+      envelope: ChangeEnvelope.forChange(change,
+          epoch: EpochId(1, 'remote-node'), nonce: Uint8List(envelopeNonceLength), ciphertext: Uint8List(0)),
+      manifest: _manifest(),
+      reason: HeldReason.missingKey,
+      recordedAt: 0,
+    );
+
+Future<void> _applyThroughPort(DriftAsyncSyncStore store, Change change) async {
+  final outcome = await store.inTransaction(() => store.applyRemote(change, _manifest(), nowMs: 0));
+  expect(outcome, ApplyOutcome.applied);
+}
+
+Future<int> _noteCreatedDate(SyncTestDevice device) async =>
+    (await device.rows("SELECT created_date FROM note_table WHERE id = 'note'")).single['created_date']! as int;
 
 /// Writes rows the way a version without sync capture left them.
 Future<void> _withoutCapture(SyncTestDevice device, Future<void> Function() write) async {

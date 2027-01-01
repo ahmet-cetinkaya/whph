@@ -47,11 +47,15 @@ const int _msPerSecond = 1000;
 /// Columns that are not synced cells (D1, D4).
 const Set<String> _bookkeepingColumns = {'id', 'created_date', 'modified_date', 'deleted_date'};
 
-/// Row-level tables whose `created_date` is data, not bookkeeping: a time record
-/// record keeps its hour bucket there (D12), so it travels in the `*` cell.
+/// Row-level tables whose `created_date` is data, not bookkeeping: time records
+/// keep their hour bucket there (D12), so it travels in the `*` cell.
 const Set<String> _createdDateIsContentTables = {'task_time_record_table', 'habit_time_record_table'};
 
 const String _createdDateColumn = 'created_date';
+
+/// The creation date cell of a field-level row, where the earlier date wins.
+bool _isCreatedDateCell(CellKey key) =>
+    key.col == _createdDateColumn && syncTablePolicies.any((p) => p.tableName == key.table && !p.rowLevel);
 
 Set<String> _bookkeepingOf(String table) => _createdDateIsContentTables.contains(table)
     ? _bookkeepingColumns.difference({'created_date'})
@@ -895,9 +899,11 @@ WHERE c.key = ?''', [key]);
   /// A row is created once: of two creation dates the earlier one stays, whatever their clocks say. Devices that
   /// received the row from an earlier version hold its arrival time, which would otherwise win as the newer write.
   Future<bool> _replaces(SyncTablePolicy policy, int colId, _ClockRow? current, CellRecord incoming) async {
-    if (!policy.rowLevel && incoming.key.col == _createdDateColumn) {
+    if (_isCreatedDateCell(incoming.key)) {
       final created = incoming.value;
       if (created is! int) throw const SyncItemRejected('unsupported_value_type');
+      // Without a clock the stored date is only the arrival time, which a peer's date may well be later than.
+      if (current == null) return true;
       final stored = await _cellValue(policy, incoming.key.pk, colId, null, {});
       if (stored is int && stored != created) return created < stored;
     }
