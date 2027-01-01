@@ -79,6 +79,7 @@ void main() {
   late DriftHabitRepository habits;
   late SyncProgressTracker sync;
   late ReminderService service;
+  late HabitsService habitsService;
   var isHabitDoneToday = false;
 
   final tomorrow = DateTime.now().toUtc().add(const Duration(days: 1));
@@ -91,6 +92,7 @@ void main() {
     habits = DriftHabitRepository.withDatabase(database);
     sync = SyncProgressTracker();
     isHabitDoneToday = false;
+    habitsService = HabitsService();
 
     final translations = MockITranslationService();
     when(translations.translate(any, namedArgs: anyNamed('namedArgs')))
@@ -109,7 +111,7 @@ void main() {
       alarms,
       CallbackMediator()..setHandler((request) => _answer(request, tasks, habits, () => isHabitDoneToday)),
       TasksService(),
-      HabitsService(),
+      habitsService,
       translations,
       payloads,
       calculation,
@@ -321,16 +323,15 @@ void main() {
       expect(alarms.calls, ['cancel habit_${_habitId}_day_$anotherDay', 'weekly habit_$_habitId 23:59 $remaining']);
     });
 
-    test('switched off there: pending days go, the one shown today stays', () async {
+    // Today's key can already hold next week's alarm, set by a start after the time passed.
+    test('switched off there: every day goes, also today after its time', () async {
       await habits.add(habit(time: _passedTimeOfDay));
       await start();
       await habits.update(habit(time: _passedTimeOfDay, hasReminder: false));
 
       await finishSync();
 
-      expect(cancels(), contains('cancel habit_${_habitId}_day_$anotherDay'));
-      expect(cancels(), isNot(contains('cancel habit_${_habitId}_day_$today')));
-      expect(cancels(), isNot(contains('cancel habit_$_habitId*')));
+      expect(cancels(), containsAll([for (final day in _everyDay) 'cancel habit_${_habitId}_day_$day']));
     });
 
     test('deleted there loses every alarm', () async {
@@ -343,15 +344,58 @@ void main() {
       expect(cancels(), contains('cancel habit_$_habitId*'));
     });
 
-    test('done today on the other device loses its alarm, once', () async {
+    final weeklyCall = 'weekly habit_$_habitId 23:59 $_everyDay';
+    final cancelToday = 'cancel habit_${_habitId}_day_$today';
+
+    for (final (name, time) in [('before', _comingTimeOfDay), ('after', _passedTimeOfDay)]) {
+      test('done today on the other device $name its time cancels today only, once', () async {
+        await habits.add(habit(time: time));
+        await start();
+        isHabitDoneToday = true;
+
+        await finishSync();
+        await finishSync();
+
+        expect(alarms.calls, [cancelToday]);
+      });
+    }
+
+    test('done yesterday is set again by the next session', () async {
+      await habits.add(habit());
+      await start();
+      isHabitDoneToday = true;
+      await finishSync();
+      alarms.calls.clear();
+      isHabitDoneToday = false;
+
+      await finishSync();
+
+      expect(alarms.calls, [weeklyCall]);
+    });
+
+    test('done today at start sets the other days', () async {
+      await habits.add(habit());
+      isHabitDoneToday = true;
+      await service.initialize();
+      await settle();
+
+      expect(alarms.calls, [weeklyCall, cancelToday]);
+    });
+
+    test('done today on this device cancels today only', () async {
       await habits.add(habit());
       await start();
       isHabitDoneToday = true;
 
-      await finishSync();
+      habitsService.notifyHabitRecordAdded(_habitId);
+      await settle();
+      // The notifier reports one record twice.
+      expect(alarms.calls.toSet(), {cancelToday});
+      alarms.calls.clear();
+
       await finishSync();
 
-      expect(alarms.calls, ['cancel habit_$_habitId*']);
+      expect(alarms.calls, isEmpty);
     });
   });
 }

@@ -32,8 +32,9 @@ import 'package:whph/presentation/ui/shared/services/notification_translation_se
 typedef _TaskReminder = ({DateTime time, DateTime date, String title});
 typedef _TaskReminders = ({_TaskReminder? planned, _TaskReminder? deadline});
 
-/// A habit reminder as last planned; [days] are the weekdays, comma-separated.
-typedef _HabitReminder = ({TimeOfDay time, String days, String name});
+/// A habit reminder as last planned; [days] are the weekdays, comma-separated. [doneWeekday] is the day whose alarm
+/// was cancelled because the habit was done, and is null once it is set again.
+typedef _HabitReminder = ({TimeOfDay time, String days, String name, int? doneWeekday});
 
 class ReminderService {
   final IReminderService _reminderService;
@@ -192,8 +193,10 @@ class ReminderService {
     final repository = _habitRepository;
     if (repository == null) return;
     try {
-      for (final habit in await repository.getAll(includeDeleted: true)) {
-        await _replanHabit(habit);
+      for (final listed in await repository.getAll(includeDeleted: true)) {
+        // Read again: the habit may have been edited or deleted on this device since the list was read.
+        final habit = await repository.getById(listed.id, includeDeleted: true);
+        if (habit != null) await _replanHabit(habit);
       }
     } catch (error, stackTrace) {
       Logger.error('ReminderService: Could not bring habit reminders up to date', error: error, stackTrace: stackTrace);
@@ -211,9 +214,8 @@ class ReminderService {
     final next = await _habitReminderOf(habit);
     if (next == previous) return;
 
-    // Done for today, so its notification goes too.
-    if (previous != null && next == null && await _isHabitDailyTargetMet(habit)) {
-      await cancelHabitReminders(habit.id);
+    if (previous != null && next != null && _isOnlyNewlyDone(previous, next)) {
+      await _cancelTodaysHabitReminder(habit.id);
       return;
     }
 
@@ -232,20 +234,35 @@ class ReminderService {
     final days = habit.getReminderDaysAsList();
     // Without stored days there is nothing to compare with; what was planned stays.
     if (days.isEmpty) return _habitReminders[habit.id];
-    if (time == null || await _isHabitDailyTargetMet(habit)) return null;
+    if (time == null) return null;
 
-    return (time: time, days: days.join(','), name: habit.name);
+    final doneWeekday = await _isHabitDailyTargetMet(habit) ? DateTime.now().weekday : null;
+    return (time: time, days: days.join(','), name: habit.name, doneWeekday: doneWeekday);
   }
 
-  /// Cancels the weekdays no longer wanted. Cancelling also removes a shown notification, so today's stays once
-  /// its time has passed.
+  bool _isOnlyNewlyDone(_HabitReminder previous, _HabitReminder next) =>
+      previous.doneWeekday == null &&
+      next.doneWeekday != null &&
+      previous.time == next.time &&
+      previous.days == next.days &&
+      previous.name == next.name;
+
+  /// Cancels today's alarm and notification only: nothing would set the other weekdays again before the next
+  /// start or session.
+  Future<void> _cancelTodaysHabitReminder(String habitId) async {
+    final today = DateTime.now().weekday;
+    await cancelEntityReminders(equals: 'habit_${habitId}_day_$today');
+
+    final plan = _habitReminders[habitId];
+    if (plan == null) return;
+    _habitReminders[habitId] = (time: plan.time, days: plan.days, name: plan.name, doneWeekday: today);
+  }
+
+  /// Cancels the weekdays no longer wanted. Today's goes too, as its key can already hold next week's alarm.
   Future<void> _cancelRemovedHabitDays(String habitId, _HabitReminder previous, _HabitReminder? next) async {
-    final now = DateTime.now();
-    final isShownToday = previous.time.hour * 60 + previous.time.minute <= now.hour * 60 + now.minute;
     final keptDays = next?.days.split(',').toSet() ?? const <String>{};
 
     for (final day in previous.days.split(',').where((day) => !keptDays.contains(day))) {
-      if (isShownToday && day == '${now.weekday}') continue;
       await cancelEntityReminders(equals: 'habit_${habitId}_day_$day');
     }
     // The desktop also keeps a weekly configuration under the habit key.
@@ -279,8 +296,6 @@ class ReminderService {
           final habitResponse = await _mediator.send<GetHabitQuery, GetHabitQueryResponse>(
             GetHabitQuery(id: habitItem.id),
           );
-
-          if (await _isHabitDailyTargetMet(habitResponse)) continue;
 
           await scheduleHabitReminder(habitResponse, cancelExisting: false);
         }
@@ -393,8 +408,8 @@ class ReminderService {
       if (!habit.hasReminder || habit.reminderTime == null) return;
 
       if (await _isHabitDailyTargetMet(habit)) {
-        await cancelHabitReminders(habitId);
-        Logger.debug('ReminderService: Cancelled habit reminder for $habitId — daily target met');
+        await _cancelTodaysHabitReminder(habitId);
+        Logger.debug('ReminderService: Cancelled today\'s habit reminder for $habitId — daily target met');
       }
     } catch (e) {
       Logger.error('ReminderService: Error handling habit record added: $e');
@@ -544,8 +559,6 @@ class ReminderService {
 
     if (habit.isArchived || habit.isDeleted) return;
 
-    if (await _isHabitDailyTargetMet(habit)) return;
-
     if (habit.hasReminder && habit.reminderTime != null) {
       final reminderDaysList = habit.getReminderDaysAsList();
       if (reminderDaysList.isEmpty) return;
@@ -576,7 +589,9 @@ class ReminderService {
             ),
           );
           _silencedHabitIds.remove(habit.id);
-          _habitReminders[habit.id] = (time: timeOfDay, days: reminderDaysList.join(','), name: habit.name);
+          _habitReminders[habit.id] =
+              (time: timeOfDay, days: reminderDaysList.join(','), name: habit.name, doneWeekday: null);
+          if (await _isHabitDailyTargetMet(habit)) await _cancelTodaysHabitReminder(habit.id);
         } catch (error, stackTrace) {
           Logger.error(
             'ReminderService: Failed to schedule habit reminder: ${habit.id}',
