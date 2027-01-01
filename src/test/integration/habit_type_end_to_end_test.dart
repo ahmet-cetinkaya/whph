@@ -69,7 +69,8 @@ void main() {
   setUp(() async {
     tempDirectory = await Directory.systemTemp.createTemp('whph-habit-type-e2e-');
     databaseFile = File('${tempDirectory.path}/habit-types.sqlite');
-    targetDate = DateTime.now().toUtc();
+    // The list query takes a local calendar day, so a UTC instant names the day before just after midnight.
+    targetDate = DateTime.now();
     await openDatabase();
   });
 
