@@ -184,7 +184,7 @@ habits:
     reminder_title: "Påminnelse: {name}"
     reminder_message: Tid att göra din vana {name}
   overview:
-    title: Översikt
+    title: Vanor
     help:
       title: Hjälp
       content:

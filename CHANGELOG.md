@@ -17,6 +17,7 @@ and this project adheres to
 - You can now type the estimated time: tap the highlighted number on a wheel of the picker to enter it with the keyboard
 
 ### Fixed
+- Fixed the Habits page and widget being titled "Overview" in Swedish
 - Fixed reminders of subtasks still appearing after their parent task was deleted
 - Fixed Linux notifications showing text with "<" or "&" wrong on desktops that read it as formatting
 - Fixed notifications of the Flathub version not showing when their text had an apostrophe, and backslashes getting lost in them
