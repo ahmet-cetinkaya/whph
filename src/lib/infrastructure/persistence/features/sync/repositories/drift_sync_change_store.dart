@@ -47,9 +47,11 @@ const int _msPerSecond = 1000;
 /// Columns that are not synced cells (D1, D4).
 const Set<String> _bookkeepingColumns = {'id', 'created_date', 'modified_date', 'deleted_date'};
 
-/// Row-level tables whose `created_date` is data, not bookkeeping: a task time
+/// Row-level tables whose `created_date` is data, not bookkeeping: a time record
 /// record keeps its hour bucket there (D12), so it travels in the `*` cell.
-const Set<String> _createdDateIsContentTables = {'task_time_record_table'};
+const Set<String> _createdDateIsContentTables = {'task_time_record_table', 'habit_time_record_table'};
+
+const String _createdDateColumn = 'created_date';
 
 Set<String> _bookkeepingOf(String table) => _createdDateIsContentTables.contains(table)
     ? _bookkeepingColumns.difference({'created_date'})
@@ -527,7 +529,7 @@ ORDER BY c.origin_seq, c.key''';
     final clockKey = rowId * packedKeyFactor + colId;
     final current = await _clockRow(clockKey);
     await _noteDuplicateIdentity(cell, clockKey, context);
-    if (current != null && !_incomingWins(current, cell)) return _ItemOutcome.unchanged;
+    if (!await _replaces(policy, colId, current, cell)) return _ItemOutcome.unchanged;
 
     final causeRowId = await _causeRowId(cell);
     final tombValue = colId == tombstoneColId ? _asTombValue(cell.value) : null;
@@ -890,6 +892,18 @@ WHERE c.key = ?''', [key]);
         row['manifest_id'] as int?);
   }
 
+  /// A row is created once: of two creation dates the earlier one stays, whatever their clocks say. Devices that
+  /// received the row from an earlier version hold its arrival time, which would otherwise win as the newer write.
+  Future<bool> _replaces(SyncTablePolicy policy, int colId, _ClockRow? current, CellRecord incoming) async {
+    if (!policy.rowLevel && incoming.key.col == _createdDateColumn) {
+      final created = incoming.value;
+      if (created is! int) throw const SyncItemRejected('unsupported_value_type');
+      final stored = await _cellValue(policy, incoming.key.pk, colId, null, {});
+      if (stored is int && stored != created) return created < stored;
+    }
+    return current == null || _incomingWins(current, incoming);
+  }
+
   bool _incomingWins(_ClockRow current, CellRecord incoming) {
     if (current.isVersionOf(incoming)) return false;
     final stored = CellRecord(
@@ -978,12 +992,14 @@ WHERE c.key = ?''', [key]);
       'modified_date': now,
       for (var i = 0; i < columns.length; i++) columns[i]: values[i],
     };
-    await _exec(
-        'INSERT INTO "${policy.tableName}" (${row.keys.map((c) => '"$c"').join(', ')}) '
-        'VALUES (${List.filled(row.length, '?').join(', ')})',
-        row.values.toList());
+    await _insertRow(policy.tableName, row);
     return true;
   }
+
+  Future<void> _insertRow(String table, Map<String, Object?> row) => _exec(
+      'INSERT INTO "$table" (${row.keys.map((c) => '"$c"').join(', ')}) '
+      'VALUES (${List.filled(row.length, '?').join(', ')})',
+      row.values.toList());
 
   Future<Map<String, Object?>> _decodeRowLevel(SyncTablePolicy policy, Object? value) async {
     if (value is! String) throw const SyncItemRejected('malformed_row_cell');
@@ -1028,12 +1044,14 @@ WHERE c.key = ?''', [key]);
     final staged = await _select(
         "SELECT col, value FROM sync_held_cell WHERE tbl = ? AND pk = ? AND kind = '$_heldKindStaged'",
         [policy.tableName, pk]);
-    final columns = [for (final row in staged) row['col'] as String];
     final now = _nowSeconds;
-    await _exec(
-        'INSERT INTO "${policy.tableName}" (id, created_date, modified_date${columns.map((c) => ', "$c"').join()}) '
-        'VALUES (?, ?, ?${', ?' * columns.length})',
-        [pk, now, now, for (final row in staged) _decodeHeldValue(row['value'])]);
+    final row = <String, Object?>{
+      'id': pk,
+      _createdDateColumn: now,
+      'modified_date': now,
+      for (final cell in staged) cell['col'] as String: _decodeHeldValue(cell['value']),
+    };
+    await _insertRow(policy.tableName, row);
     await _exec(
         "DELETE FROM sync_held_cell WHERE tbl = ? AND pk = ? AND kind = '$_heldKindStaged'", [policy.tableName, pk]);
     return true;

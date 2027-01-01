@@ -42,8 +42,8 @@ void main() {
             "WHERE r.tbl_id = 1 AND r.pk = 't1'")
         .get();
     final cols = rows.map((r) => r.data['col'] as int).toSet();
-    // 22 synced columns + tombstone = 23 cells (D3 INSERT).
-    expect(cols.length, 23, reason: 'captured: $cols');
+    // 23 synced columns + tombstone = 24 cells (D3 INSERT).
+    expect(cols.length, 24, reason: 'captured: $cols');
     expect(cols, contains(tombstoneColId));
   });
 

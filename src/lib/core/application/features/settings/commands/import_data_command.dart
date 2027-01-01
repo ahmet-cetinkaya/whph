@@ -691,7 +691,8 @@ class ImportDataCommandHandler implements IRequestHandler<ImportDataCommand, Imp
           if (strategy == ImportStrategy.merge) {
             final existing = await config.repository.getById(entity.id);
             if (existing != null) {
-              if (isCreatedDateMissing) entity.createdDate = existing.createdDate;
+              // Sync keeps the earliest creation date, so a later one from the file would differ from the peers.
+              if (existing.createdDate.isBefore(entity.createdDate)) entity.createdDate = existing.createdDate;
               await config.repository.update(entity);
               successCount++;
               continue;

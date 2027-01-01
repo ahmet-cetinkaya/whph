@@ -148,6 +148,20 @@ void main() {
     final restored = await DriftTagRepository().getById(tag['id'] as String);
     expect(restored!.createdDate.toUtc(), createdDate);
   });
+
+  test('a merge keeps the earlier creation date of an existing item, as sync does', () async {
+    openEmptyDatabase();
+    await importBackup(readBackup024(), ImportStrategy.replace);
+    final data = json.decode(await CompressionService().extractFromWhphFile(readBackup024())) as Map<String, dynamic>;
+    final tag = (data['tags'] as List).first as Map<String, dynamic>;
+    final createdDate = momentOf(tag['createdDate'])!;
+    tag['createdDate'] = createdDate.add(const Duration(days: 30)).toIso8601String();
+
+    await importBackup(await _backupOf(data), ImportStrategy.merge);
+
+    final restored = await DriftTagRepository().getById(tag['id'] as String);
+    expect(restored!.createdDate.toUtc(), createdDate);
+  });
 }
 
 Future<Uint8List> _backupOf(Map<String, dynamic> data) async =>

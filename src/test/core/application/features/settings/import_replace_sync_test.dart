@@ -62,11 +62,16 @@ WHERE r.tbl_id < $securityTblIdFloor AND NOT EXISTS (
     expect(await titleOf(a, 'k'), 'v1');
     expect(await titleOf(b, 'k'), 'v1');
     expect(await a.database.content(), await b.database.content());
+    final createdDateCol =
+        syncTablePolicies.firstWhere((policy) => policy.tableName == 'note_table').columns['created_date'];
     expect(
         await a.database.count('SELECT COUNT(*) FROM sync_clock c JOIN sync_row r ON r.id = c.key / 256 '
-            'WHERE r.tbl_id < $securityTblIdFloor AND c.hlc <= $hlcBeforeImport'),
+            'WHERE r.tbl_id < $securityTblIdFloor AND c.hlc <= $hlcBeforeImport '
+            'AND c.key % 256 <> $createdDateCol'),
         0,
         reason: 'every user clock row carries an HLC above the pre-import ones');
+    expect((await a.database.note('k'))['created_date'], 1,
+        reason: 'the creation date is the exception: the earlier one of the peer wins over the import');
     expect(await orphanUserClockRows(a), 0);
     expect(await orphanUserClockRows(b), 0);
   });
