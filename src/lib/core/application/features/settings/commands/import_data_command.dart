@@ -689,7 +689,8 @@ class ImportDataCommandHandler implements IRequestHandler<ImportDataCommand, Imp
           final entity = config.fromJson(item);
 
           if (strategy == ImportStrategy.merge) {
-            final existing = await config.repository.getById(entity.id);
+            // A deleted row still holds its id, so the item of the file replaces and revives it.
+            final existing = await config.repository.getById(entity.id, includeDeleted: true);
             if (existing != null) {
               // Sync keeps the earliest creation date, so a later one from the file would differ from the peers.
               if (existing.createdDate.isBefore(entity.createdDate)) entity.createdDate = existing.createdDate;

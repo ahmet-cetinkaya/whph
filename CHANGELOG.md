@@ -20,6 +20,7 @@ and this project adheres to
 - Fixed the Habits page and widget being titled "Overview" in Swedish
 - Fixed restoring a backup setting the creation date of tasks, habits, notes, tags and other items to the time of the import
 - Fixed a paired device showing items as created on the day of the sync, which hid the history of bad habits
+- Fixed merging a backup failing when it holds an item you have deleted since
 - Fixed reminders of subtasks still appearing after their parent task was deleted
 - Fixed Linux notifications showing text with "<" or "&" wrong on desktops that read it as formatting
 - Fixed notifications of the Flathub version not showing when their text had an apostrophe, and backslashes getting lost in them

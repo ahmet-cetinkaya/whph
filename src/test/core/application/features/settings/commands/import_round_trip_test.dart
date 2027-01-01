@@ -162,6 +162,22 @@ void main() {
     final restored = await DriftTagRepository().getById(tag['id'] as String);
     expect(restored!.createdDate.toUtc(), createdDate);
   });
+
+  test('a merge brings back the items of the backup that were deleted since', () async {
+    final database = openEmptyDatabase();
+    await importBackup(readBackup024(), ImportStrategy.replace);
+    const tables = ['task_table', 'task_tag_table', 'task_time_record_table', 'tag_table'];
+    for (final table in tables) {
+      await database.customStatement('UPDATE $table SET deleted_date = ?', [_modified.millisecondsSinceEpoch ~/ 1000]);
+    }
+
+    await importBackup(readBackup024(), ImportStrategy.merge);
+
+    for (final table in tables) {
+      final deleted = await database.customSelect('SELECT id FROM $table WHERE deleted_date IS NOT NULL').get();
+      expect(deleted, isEmpty, reason: table);
+    }
+  });
 }
 
 Future<Uint8List> _backupOf(Map<String, dynamic> data) async =>
