@@ -224,13 +224,13 @@ There is **no in-app rollback**. Downgrades are refused by the app.
   folder as the database file and is named `backup_v<from>_to_v<to>_<timestamp>.db`
   (for example `backup_v37_to_v38_<timestamp>.db`). Check it with
   `sqlite3 <file> "PRAGMA integrity_check;"`. Copy it over the database file,
-  delete the `-wal` and `-shm` files next to the database, then install v0.24.3.
+  delete the `-wal` and `-shm` files next to the database, then install v0.24.5.
   Legacy `sync_device` rows are kept, so old pairings return.
 - **Android:** not available. A downgrade needs an uninstall, which wipes app
   data. The path is a fix-forward release; the pre-migration backup stays in app
   storage for it.
 
-Anything synced from a v38 device after the upgrade is not visible to v0.24.3.
+Anything synced from a v38 device after the upgrade is not visible to v0.24.5.
 
 ## Groups, restore, import and reset
 
