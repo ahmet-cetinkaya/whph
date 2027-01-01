@@ -1,6 +1,7 @@
 import 'package:mediatr/mediatr.dart';
 import 'package:mcp_dart/mcp_dart.dart';
 import 'package:acore/acore.dart';
+import 'package:whph/core/application/features/habits/services/i_habit_repository.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
 import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_recurrence_service.dart';
@@ -128,6 +129,7 @@ void registerUIPresentation(IContainer container) {
         container.resolve<IReminderCalculationService>(),
         syncProgress: container.resolve<SyncProgressTracker>(),
         taskRepository: container.resolve<ITaskRepository>(),
+        habitRepository: container.resolve<IHabitRepository>(),
       ));
   container.registerSingleton<ITimerSessionService>(
     (_) => TimerSessionService(

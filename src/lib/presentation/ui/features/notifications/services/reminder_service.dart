@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:whph/core/application/features/habits/services/i_habit_repository.dart';
 import 'package:whph/core/application/features/tasks/services/abstraction/i_task_repository.dart';
 import 'package:whph/core/application/features/sync/services/sync_progress_tracker.dart';
 import 'package:whph/core/application/features/sync/models/sync_status.dart';
@@ -27,6 +28,13 @@ import 'package:whph/presentation/ui/shared/services/abstraction/i_reminder_serv
 import 'package:whph/presentation/ui/shared/services/abstraction/i_translation_service.dart';
 import 'package:whph/presentation/ui/shared/services/notification_translation_service.dart';
 
+/// A task reminder as last planned. One whose time has passed stands for a notification that may be on screen.
+typedef _TaskReminder = ({DateTime time, DateTime date, String title});
+typedef _TaskReminders = ({_TaskReminder? planned, _TaskReminder? deadline});
+
+/// A habit reminder as last planned; [days] are the weekdays, comma-separated.
+typedef _HabitReminder = ({TimeOfDay time, String days, String name});
+
 class ReminderService {
   final IReminderService _reminderService;
   final Mediator _mediator;
@@ -37,7 +45,14 @@ class ReminderService {
   final IReminderCalculationService _reminderCalculationService;
   final SyncProgressTracker? _syncProgress;
   final ITaskRepository? _taskRepository;
+  final IHabitRepository? _habitRepository;
   StreamSubscription<SyncStatus>? _syncStatusSubscription;
+  final Map<String, _TaskReminders> _taskReminders = {};
+  final Map<String, _HabitReminder> _habitReminders = {};
+  // Alarms already cancelled, so that a finished or deleted item is not cancelled again after every session.
+  final Set<String> _silencedTaskIds = {};
+  final Set<String> _silencedHabitIds = {};
+  Future<void> _replanQueue = Future<void>.value();
   late final NotificationTranslationService _notificationTranslationService;
 
   ReminderService(
@@ -50,8 +65,10 @@ class ReminderService {
     this._reminderCalculationService, {
     SyncProgressTracker? syncProgress,
     ITaskRepository? taskRepository,
+    IHabitRepository? habitRepository,
   })  : _syncProgress = syncProgress,
-        _taskRepository = taskRepository {
+        _taskRepository = taskRepository,
+        _habitRepository = habitRepository {
     _notificationTranslationService = NotificationTranslationService(_translationService);
   }
 
@@ -70,35 +87,169 @@ class ReminderService {
     _habitsService.onHabitRecordAdded.addListener(_handleHabitRecordAdded);
     _habitsService.onHabitRecordRemoved.addListener(_handleHabitRecordRemoved);
 
-    // A deletion received from a paired device leaves the scheduled reminder in
-    // place, so reminders of deleted tasks are cancelled when a session ends.
-    _syncStatusSubscription = _syncProgress?.changes
-        .where((status) => status.state == SyncState.idle)
-        .listen((_) => unawaited(_cancelRemindersOfDeletedTasks()));
-
     await _scheduleExistingHabitReminders();
     await _scheduleExistingTaskReminders();
+
+    // A sync raises no task or habit event, so the alarms are brought up to date when a session ends.
+    _syncStatusSubscription = _syncProgress?.changes
+        .where((status) => status.state == SyncState.idle)
+        .listen((_) => unawaited(_replanReminders()));
+    // Also covers what was finished or deleted while the app was closed.
+    await _replanReminders();
   }
 
-  Future<void> _cancelRemindersOfDeletedTasks() async {
+  /// Sets or cancels only the alarms that no longer match the database. One pass at a time, as sessions can end
+  /// while the previous pass still runs.
+  Future<void> _replanReminders() => _replanQueue = _replanQueue.then((_) async {
+        await _replanTaskReminders();
+        await _replanHabitReminders();
+      });
+
+  Future<void> _replanTaskReminders() async {
     final repository = _taskRepository;
     if (repository == null) return;
     try {
       final now = DateTime.now().toUtc();
-      final deleted = await repository.getAll(
+      final upcoming = await repository.getAll(
         includeDeleted: true,
-        customWhereFilter:
-            CustomWhereFilter('deleted_date IS NOT NULL AND (planned_date > ? OR deadline_date > ?)', [now, now]),
+        customWhereFilter: CustomWhereFilter('(planned_date > ? OR deadline_date > ?)', [now, now]),
       );
-      for (final task in deleted) {
+      // The planned ids too: a date removed on the other device takes a task out of the query.
+      for (final id in {..._taskReminders.keys, for (final task in upcoming) task.id}) {
         // Read again: an Undo may have brought the task back since the list was read.
-        final current = await repository.getById(task.id, includeDeleted: true);
-        if (current?.isDeleted ?? false) await cancelTaskReminders(task.id);
+        final task = await repository.getById(id, includeDeleted: true);
+        if (task != null && !task.isDeleted && !task.isCompleted) {
+          await _replanTask(task);
+        } else if (!_silencedTaskIds.contains(id)) {
+          await cancelTaskReminders(id);
+        }
       }
     } catch (error, stackTrace) {
-      Logger.error('ReminderService: Could not cancel reminders of deleted tasks',
-          error: error, stackTrace: stackTrace);
+      Logger.error('ReminderService: Could not bring task reminders up to date', error: error, stackTrace: stackTrace);
     }
+  }
+
+  Future<void> _replanTask(Task task) async {
+    final previous = _taskReminders[task.id];
+    final next = _taskRemindersOf(task);
+    if (next == previous) return;
+
+    await _replaceTaskAlarm(_plannedReminderKey(task.id), previous?.planned, next.planned, (reminder) {
+      return _schedulePlannedNotification(task.id, reminder);
+    });
+    await _replaceTaskAlarm(_deadlineReminderKey(task.id), previous?.deadline, next.deadline, (reminder) {
+      return _scheduleDeadlineNotification(task.id, reminder);
+    });
+    _rememberTask(task.id, next);
+  }
+
+  /// Cancelling also removes a shown notification, so only a pending alarm is cancelled. Setting the same key
+  /// again replaces a pending alarm and leaves a shown notification in place.
+  Future<void> _replaceTaskAlarm(
+    String key,
+    _TaskReminder? previous,
+    _TaskReminder? next,
+    Future<void> Function(_TaskReminder reminder) schedule,
+  ) async {
+    if (next == previous) return;
+
+    final now = DateTime.now();
+    if (next != null && next.time.isAfter(now)) {
+      await schedule(next);
+    } else if (previous != null && previous.time.isAfter(now)) {
+      await cancelEntityReminders(equals: key);
+    }
+  }
+
+  _TaskReminders _taskRemindersOf(Task task) => (
+        planned: _taskReminderOf(
+            task.title, task.plannedDate, task.plannedDateReminderTime, task.plannedDateReminderCustomOffset),
+        deadline: _taskReminderOf(
+            task.title, task.deadlineDate, task.deadlineDateReminderTime, task.deadlineDateReminderCustomOffset),
+      );
+
+  _TaskReminder? _taskReminderOf(String title, DateTime? date, ReminderTime reminderTime, int? customOffset) {
+    if (date == null || reminderTime == ReminderTime.none) return null;
+
+    final time = _reminderCalculationService.calculateReminderDateTime(
+      baseDate: date,
+      reminderTime: reminderTime,
+      customOffset: customOffset,
+    );
+    return time == null ? null : (time: time, date: date, title: title);
+  }
+
+  void _rememberTask(String taskId, _TaskReminders reminders) {
+    _silencedTaskIds.remove(taskId);
+    if (reminders.planned == null && reminders.deadline == null) {
+      _taskReminders.remove(taskId);
+    } else {
+      _taskReminders[taskId] = reminders;
+    }
+  }
+
+  Future<void> _replanHabitReminders() async {
+    final repository = _habitRepository;
+    if (repository == null) return;
+    try {
+      for (final habit in await repository.getAll(includeDeleted: true)) {
+        await _replanHabit(habit);
+      }
+    } catch (error, stackTrace) {
+      Logger.error('ReminderService: Could not bring habit reminders up to date', error: error, stackTrace: stackTrace);
+    }
+  }
+
+  Future<void> _replanHabit(Habit habit) async {
+    final previous = _habitReminders[habit.id];
+    if (habit.isDeleted) {
+      final mayHaveAlarms = previous != null || (habit.hasReminder && !_silencedHabitIds.contains(habit.id));
+      if (mayHaveAlarms) await cancelHabitReminders(habit.id);
+      return;
+    }
+
+    final next = await _habitReminderOf(habit);
+    if (next == previous) return;
+
+    // Done for today, so its notification goes too.
+    if (previous != null && next == null && await _isHabitDailyTargetMet(habit)) {
+      await cancelHabitReminders(habit.id);
+      return;
+    }
+
+    if (previous != null) await _cancelRemovedHabitDays(habit.id, previous, next);
+    if (next == null) {
+      _habitReminders.remove(habit.id);
+    } else {
+      await scheduleHabitReminder(habit, cancelExisting: false);
+    }
+  }
+
+  Future<_HabitReminder?> _habitReminderOf(Habit habit) async {
+    if (habit.isArchived || !habit.hasReminder || habit.reminderTime == null) return null;
+
+    final time = habit.getReminderTimeOfDay();
+    final days = habit.getReminderDaysAsList();
+    // Without stored days there is nothing to compare with; what was planned stays.
+    if (days.isEmpty) return _habitReminders[habit.id];
+    if (time == null || await _isHabitDailyTargetMet(habit)) return null;
+
+    return (time: time, days: days.join(','), name: habit.name);
+  }
+
+  /// Cancels the weekdays no longer wanted. Cancelling also removes a shown notification, so today's stays once
+  /// its time has passed.
+  Future<void> _cancelRemovedHabitDays(String habitId, _HabitReminder previous, _HabitReminder? next) async {
+    final now = DateTime.now();
+    final isShownToday = previous.time.hour * 60 + previous.time.minute <= now.hour * 60 + now.minute;
+    final keptDays = next?.days.split(',').toSet() ?? const <String>{};
+
+    for (final day in previous.days.split(',').where((day) => !keptDays.contains(day))) {
+      if (isShownToday && day == '${now.weekday}') continue;
+      await cancelEntityReminders(equals: 'habit_${habitId}_day_$day');
+    }
+    // The desktop also keeps a weekly configuration under the habit key.
+    if (next == null) await cancelEntityReminders(equals: 'habit_$habitId');
   }
 
   void dispose() {
@@ -285,6 +436,8 @@ class ReminderService {
       return;
     }
 
+    _rememberTask(task.id, _taskRemindersOf(task));
+
     if (task.plannedDate != null && task.plannedDateReminderTime != ReminderTime.none) {
       final reminderTime = _reminderCalculationService.calculateReminderDateTime(
         baseDate: task.plannedDate,
@@ -303,23 +456,7 @@ class ReminderService {
         // Cancel existing reminder only when scheduling a new future one (preserves past notifications)
         await cancelEntityReminders(equals: _plannedReminderKey(task.id));
 
-        final notificationStrings = _notificationTranslationService.preTranslateNotificationStrings(
-          titleKey: TaskTranslationKeys.notificationReminderTitle,
-          bodyKey: TaskTranslationKeys.notificationPlannedMessage,
-          titleArgs: {'title': task.title},
-          bodyArgs: {'time': _formatTime(task.plannedDate!)},
-        );
-
-        await scheduleReminder(
-          id: _plannedReminderKey(task.id),
-          title: notificationStrings.title,
-          body: notificationStrings.body,
-          scheduledDate: reminderTime,
-          payload: _notificationPayloadHandler.createNavigationPayload(
-            route: TasksPage.route,
-            arguments: {'taskId': task.id},
-          ),
-        );
+        await _schedulePlannedNotification(task.id, (time: reminderTime, date: task.plannedDate!, title: task.title));
       } else {
         Logger.debug('ReminderService: Skipping planned scheduling for task ${task.id} because time is in the past.');
       }
@@ -347,23 +484,7 @@ class ReminderService {
         // Cancel existing reminder only when scheduling a new future one (preserves past notifications)
         await cancelEntityReminders(equals: _deadlineReminderKey(task.id));
 
-        final notificationStrings = _notificationTranslationService.preTranslateNotificationStrings(
-          titleKey: TaskTranslationKeys.notificationDeadlineTitle,
-          bodyKey: TaskTranslationKeys.notificationDeadlineMessage,
-          titleArgs: {'title': task.title},
-          bodyArgs: {'time': _formatTime(task.deadlineDate!)},
-        );
-
-        await scheduleReminder(
-          id: _deadlineReminderKey(task.id),
-          title: notificationStrings.title,
-          body: notificationStrings.body,
-          scheduledDate: reminderTime,
-          payload: _notificationPayloadHandler.createNavigationPayload(
-            route: TasksPage.route,
-            arguments: {'taskId': task.id},
-          ),
-        );
+        await _scheduleDeadlineNotification(task.id, (time: reminderTime, date: task.deadlineDate!, title: task.title));
       } else {
         Logger.debug('ReminderService: Skipping deadline scheduling for task ${task.id} because time is in the past.');
       }
@@ -372,6 +493,48 @@ class ReminderService {
           'ReminderService: Cancelling deadline reminder for task ${task.id} because it is disabled or invalid. DeadlineDate: ${task.deadlineDate}, ReminderTime: ${task.deadlineDateReminderTime}');
       await cancelEntityReminders(equals: _deadlineReminderKey(task.id));
     }
+  }
+
+  Future<void> _schedulePlannedNotification(String taskId, _TaskReminder reminder) => _scheduleTaskNotification(
+        taskId,
+        _plannedReminderKey(taskId),
+        reminder,
+        titleKey: TaskTranslationKeys.notificationReminderTitle,
+        bodyKey: TaskTranslationKeys.notificationPlannedMessage,
+      );
+
+  Future<void> _scheduleDeadlineNotification(String taskId, _TaskReminder reminder) => _scheduleTaskNotification(
+        taskId,
+        _deadlineReminderKey(taskId),
+        reminder,
+        titleKey: TaskTranslationKeys.notificationDeadlineTitle,
+        bodyKey: TaskTranslationKeys.notificationDeadlineMessage,
+      );
+
+  Future<void> _scheduleTaskNotification(
+    String taskId,
+    String key,
+    _TaskReminder reminder, {
+    required String titleKey,
+    required String bodyKey,
+  }) async {
+    final notificationStrings = _notificationTranslationService.preTranslateNotificationStrings(
+      titleKey: titleKey,
+      bodyKey: bodyKey,
+      titleArgs: {'title': reminder.title},
+      bodyArgs: {'time': _formatTime(reminder.date)},
+    );
+
+    await scheduleReminder(
+      id: key,
+      title: notificationStrings.title,
+      body: notificationStrings.body,
+      scheduledDate: reminder.time,
+      payload: _notificationPayloadHandler.createNavigationPayload(
+        route: TasksPage.route,
+        arguments: {'taskId': taskId},
+      ),
+    );
   }
 
   Future<void> scheduleHabitReminder(Habit habit, {bool cancelExisting = true}) async {
@@ -412,6 +575,8 @@ class ReminderService {
               },
             ),
           );
+          _silencedHabitIds.remove(habit.id);
+          _habitReminders[habit.id] = (time: timeOfDay, days: reminderDaysList.join(','), name: habit.name);
         } catch (error, stackTrace) {
           Logger.error(
             'ReminderService: Failed to schedule habit reminder: ${habit.id}',
@@ -477,12 +642,16 @@ class ReminderService {
   }
 
   Future<void> cancelTaskReminders(String taskId) async {
+    _taskReminders.remove(taskId);
+    _silencedTaskIds.add(taskId);
     await cancelEntityReminders(contains: taskId);
     await cancelEntityReminders(equals: _plannedReminderKey(taskId));
     await cancelEntityReminders(equals: _deadlineReminderKey(taskId));
   }
 
   Future<void> cancelHabitReminders(String habitId) async {
+    _habitReminders.remove(habitId);
+    _silencedHabitIds.add(habitId);
     await cancelEntityReminders(startsWith: 'habit_$habitId');
   }
 

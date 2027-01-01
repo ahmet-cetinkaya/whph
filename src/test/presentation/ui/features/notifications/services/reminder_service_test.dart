@@ -784,16 +784,19 @@ void main() {
   test('a finished sync cancels the reminders of deleted tasks with a date still to come', () async {
     final upcoming = DateTime.now().toUtc().add(const Duration(days: 1));
     final passed = DateTime.now().toUtc().subtract(const Duration(days: 1));
-    Future<void> addTask(String id, DateTime plannedDate, {bool isDeleted = false}) async {
-      final task = Task(id: id, createdDate: passed, title: id, plannedDate: plannedDate);
+    Task taskOf(String id, DateTime plannedDate) =>
+        Task(id: id, createdDate: passed, title: id, plannedDate: plannedDate);
+    final tasks = [
+      taskOf('deleted-upcoming', upcoming),
+      taskOf('deleted-passed', passed),
+      taskOf('live-upcoming', upcoming)
+    ];
+    for (final task in tasks) {
       await taskRepository.add(task);
-      if (isDeleted) await taskRepository.delete(task);
     }
-
-    await addTask('deleted-upcoming', upcoming, isDeleted: true);
-    await addTask('deleted-passed', passed, isDeleted: true);
-    await addTask('live-upcoming', upcoming);
     await reminderService.initialize();
+    await taskRepository.delete(tasks[0]);
+    await taskRepository.delete(tasks[1]);
     clearInteractions(mockReminderService);
 
     syncProgress
