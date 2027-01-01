@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:whph/presentation/ui/shared/constants/app_theme.dart';
+import 'package:whph/presentation/ui/shared/utils/app_theme_helper.dart';
 
 /// How long a deletion can be undone.
 const Duration taskUndoDuration = Duration(seconds: 10);
+
+/// The labels make the tab bar a few pixels taller than its minimum height.
+const double _tabBarClearance = kBottomNavigationBarHeight + 8;
 
 /// The Undo messages shown at the bottom of the screen. Each deletion keeps its
 /// own for [taskUndoDuration], so a second one does not take away the first.
@@ -75,10 +81,12 @@ class _OfferStack extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Pages show their tab bar on narrow screens. The keyboard covers that bar, so only the taller one counts.
+    final tabBarClearance = AppThemeHelper.isScreenSmallerThan(context, AppTheme.screenMedium) ? _tabBarClearance : 0.0;
     return Positioned(
       left: 0,
       right: 0,
-      bottom: 0,
+      bottom: math.max(MediaQuery.viewInsetsOf(context).bottom, tabBarClearance),
       child: SafeArea(
         child: ValueListenableBuilder<List<_Offer>>(
           valueListenable: TaskUndoOffers._offers,
@@ -120,7 +128,8 @@ class _OfferCard extends StatelessWidget {
               ),
               TextButton(
                 onPressed: () => TaskUndoOffers._accept(offer),
-                style: TextButton.styleFrom(foregroundColor: colors.inversePrimary),
+                // Not the accent: the user picks it, and many accents cannot be read on this bar.
+                style: TextButton.styleFrom(foregroundColor: colors.onInverseSurface),
                 child: Text(offer.undoLabel),
               ),
             ],

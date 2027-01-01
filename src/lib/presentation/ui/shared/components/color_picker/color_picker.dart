@@ -36,6 +36,10 @@ class _ColorPickerConstants {
 }
 
 class ColorPicker extends StatefulWidget {
+  /// The colours of the palette tab.
+  @visibleForTesting
+  static const List<Color> paletteColors = _ColorPickerConstants.paletteColors;
+
   final Color pickerColor;
   final ValueChanged<Color> onChangeColor;
   final ITranslationService translationService;
