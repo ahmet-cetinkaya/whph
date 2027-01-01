@@ -85,15 +85,20 @@ class DriftSyncSessionHost implements ISyncSessionHost {
     final store = statusStore;
     if (store == null) return;
     await store.recordSuccess(peerMemberId, now());
-    await _clearStaleUnreachable(store, peerMemberId);
+    await _clearStaleFailure(store, peerMemberId);
   }
 
-  /// A finished session proves the peer is reachable, so an earlier failed attempt of this device must not keep
-  /// saying otherwise; any other stored result stays because the session alone does not resolve it.
-  Future<void> _clearStaleUnreachable(ISyncPeerStatusStore store, String peerMemberId) async {
+  /// A finished session proves the peer is reachable and accepts this device, so an earlier failed attempt of this
+  /// device must not keep saying otherwise; any other stored result stays because the session alone does not resolve it.
+  Future<void> _clearStaleFailure(ISyncPeerStatusStore store, String peerMemberId) async {
     final lastResult = (await store.read(peerMemberId))?.lastResult;
-    if (lastResult == SyncResultCategory.notReachable) await store.setResult(peerMemberId, null);
+    if (_disprovedBySession.contains(lastResult)) await store.setResult(peerMemberId, null);
   }
+
+  static const Set<SyncResultCategory> _disprovedBySession = {
+    SyncResultCategory.notReachable,
+    SyncResultCategory.needsRepairing,
+  };
 
   @override
   Future<SessionResult> initiate(ISyncTransport transport, String peerMemberId) => AsyncSyncSession(

@@ -541,6 +541,7 @@ class SyncPairingService {
   }
 
   Future<void> _rememberPeer(String memberId, List<String> addresses, String? platform) async {
+    await _membershipService.clearPeerRefusal(memberId);
     await _statusStore.saveAddresses(memberId, addresses);
     if (platform != null) await _statusStore.savePlatform(memberId, platform);
   }
