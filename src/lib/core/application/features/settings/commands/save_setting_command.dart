@@ -68,7 +68,7 @@ class SaveSettingCommandHandler implements IRequestHandler<SaveSettingCommand, S
     // (delete -> recreate leaves one live row with the new value).
     setting = Setting(
       id: syncIdentityId(identityKindSetting, [request.key]),
-      createdDate: DateTime.now().toUtc(),
+      createdDate: setting?.createdDate ?? DateTime.now().toUtc(),
       key: request.key,
       value: request.value,
       valueType: request.valueType,

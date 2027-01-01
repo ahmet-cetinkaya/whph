@@ -490,6 +490,8 @@ class DriftAsyncSyncStore implements AsyncSyncStorePort {
 
   @override
   Future<bool> isSuperseded(HeldEnvelope held) async {
+    // A clock does not order creation dates, and this check cannot read the value: the apply at the retry decides.
+    if (_isCreatedDateCell(held.key)) return false;
     final current = await storedCell(held.key);
     if (current == null) return false;
     final envelope = held.envelope;

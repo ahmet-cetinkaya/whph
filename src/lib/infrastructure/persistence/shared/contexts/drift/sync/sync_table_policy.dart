@@ -25,8 +25,8 @@ class SyncTablePolicy {
   final int tblId;
   final bool rowLevel;
 
-  /// Synced columns (id/created_date/modified_date/deleted_date excluded)
-  /// with their fixed col ids, 2.. on field-level tables; empty on row-level.
+  /// Synced columns (id/modified_date/deleted_date excluded) with their fixed
+  /// col ids, 2.. on field-level tables; empty on row-level.
   final Map<String, int> columns;
 
   const SyncTablePolicy({
@@ -36,6 +36,7 @@ class SyncTablePolicy {
     this.columns = const {},
   });
 
+  /// Columns of a row-level row that the upgrade dedupe never copies.
   static const Set<String> excludedColumns = {'id', 'created_date', 'modified_date', 'deleted_date'};
 }
 
@@ -67,6 +68,7 @@ const List<SyncTablePolicy> syncTablePolicies = [
     'recurrence_count': 21,
     'recurrence_parent_id': 22,
     'recurrence_configuration': 23,
+    'created_date': 24,
   }),
   SyncTablePolicy(tableName: 'task_tag_table', tblId: 2, rowLevel: true),
   SyncTablePolicy(tableName: 'task_time_record_table', tblId: 3, rowLevel: true),
@@ -76,6 +78,7 @@ const List<SyncTablePolicy> syncTablePolicies = [
     'order': 4,
     'is_built_in': 5,
     'is_done_status': 6,
+    'created_date': 7,
   }),
   SyncTablePolicy(tableName: 'habit_table', tblId: 5, rowLevel: false, columns: {
     'type': 2,
@@ -91,6 +94,7 @@ const List<SyncTablePolicy> syncTablePolicies = [
     'period_days': 12,
     'daily_target': 13,
     'order': 14,
+    'created_date': 15,
   }),
   SyncTablePolicy(tableName: 'habit_record_table', tblId: 6, rowLevel: true),
   SyncTablePolicy(tableName: 'habit_tag_table', tblId: 7, rowLevel: true),
@@ -99,6 +103,7 @@ const List<SyncTablePolicy> syncTablePolicies = [
     'title': 2,
     'content': 3,
     'order': 4,
+    'created_date': 5,
   }),
   SyncTablePolicy(tableName: 'note_tag_table', tblId: 10, rowLevel: true),
   SyncTablePolicy(tableName: 'tag_table', tblId: 11, rowLevel: false, columns: {
@@ -106,18 +111,21 @@ const List<SyncTablePolicy> syncTablePolicies = [
     'color': 3,
     'is_archived': 4,
     'type': 5,
+    'created_date': 6,
   }),
   SyncTablePolicy(tableName: 'tag_tag_table', tblId: 12, rowLevel: true),
   SyncTablePolicy(tableName: 'setting_table', tblId: 13, rowLevel: false, columns: {
     'key': 2,
     'value': 3,
     'value_type': 4,
+    'created_date': 5,
   }),
   SyncTablePolicy(tableName: 'app_usage_table', tblId: 14, rowLevel: false, columns: {
     'name': 2,
     'display_name': 3,
     'color': 4,
     'device_name': 5,
+    'created_date': 6,
   }),
   SyncTablePolicy(tableName: 'app_usage_tag_table', tblId: 15, rowLevel: true),
   SyncTablePolicy(tableName: 'app_usage_tag_rule_table', tblId: 16, rowLevel: true),

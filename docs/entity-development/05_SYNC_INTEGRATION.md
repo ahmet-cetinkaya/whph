@@ -13,7 +13,9 @@ silently never syncs. Background and design:
 | Row level | Append-style records, join tables, rules | One `*` cell, plus `~` |
 
 Rows must carry `id`, `created_date`, `modified_date` and `deleted_date`. These
-four are never synced as cells. Deletes must be soft (`deleted_date`), because
+four are never synced as cells, except `created_date`: field-level tables list
+it as a column, where the earlier date wins, and time records carry it in their
+`*` cell. Deletes must be soft (`deleted_date`), because
 the deletion becomes the `~` existence cell.
 
 ## 2. Register the table

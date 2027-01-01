@@ -277,7 +277,7 @@ void main() {
       expect(
           await a.count(
               "SELECT COUNT(*) FROM sync_clock c JOIN sync_intern o ON o.id = c.origin_id WHERE o.value = 'origin-a2'"),
-          5);
+          15);
     });
 
     test('reauthor moves at most 5000 rows per chunk and resumes after a kill', () async {
