@@ -589,6 +589,10 @@ class SyncMembershipService {
   /// member no longer accepts this device, so it needs re-pairing (FR-016).
   Future<void> markPeerRefused(String memberId) => _exclusive(() => _peerStateStore.markNeedsRepairing(memberId));
 
+  /// Pairing with [memberId] succeeded, so an earlier refusal no longer holds.
+  /// Sync skips a refused member, so no later session of this device could clear it.
+  Future<void> clearPeerRefusal(String memberId) => _exclusive(() => _peerStateStore.clearNeedsRepairing(memberId));
+
   MemberEntry? _memberByX25519(List<int> x25519Pub) {
     for (final member in membership.members.values) {
       if (_sameBytes(member.x25519Pub, x25519Pub)) return member;

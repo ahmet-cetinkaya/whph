@@ -116,6 +116,19 @@ void main() {
     expect(await joiner.device.peerStates.addressesOf(inviter.device.memberId), [loopbackAddress]);
   }
 
+  test('pairing again clears the re-pair mark on both devices (FR-016)', () async {
+    final (inviter, joiner) = await twoSides();
+    await joiner.service.pairFromInvitation(await inviter.service.createInvitation());
+    await inviter.device.service.markPeerRefused(joiner.device.memberId);
+    await joiner.device.service.markPeerRefused(inviter.device.memberId);
+
+    final status = await joiner.service.pairFromInvitation(await inviter.service.createInvitation());
+
+    expect(status.phase, SyncPairingPhase.completed, reason: '${status.errorCode}');
+    expect((await inviter.device.service.currentView()).peersNeedingRepairing, isEmpty);
+    expect((await joiner.device.service.currentView()).peersNeedingRepairing, isEmpty);
+  });
+
   group('QR pairing (FR-024, FR-025)', () {
     test('a scan pairs both devices and stores the addresses', () async {
       final (inviter, joiner) = await twoSides();

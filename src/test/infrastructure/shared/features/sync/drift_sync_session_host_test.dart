@@ -88,12 +88,20 @@ void main() {
     expect(statusStore.results[initiator.memberId], isNull);
   });
 
-  test('a completed session keeps any other stored result of the peer', () async {
+  test('a completed session clears an earlier needs-re-pairing result of the peer', () async {
     statusStore.results[initiator.memberId] = SyncResultCategory.needsRepairing;
 
     await completeSession();
 
-    expect(statusStore.results[initiator.memberId], SyncResultCategory.needsRepairing);
+    expect(statusStore.results[initiator.memberId], isNull);
+  });
+
+  test('a completed session keeps any other stored result of the peer', () async {
+    statusStore.results[initiator.memberId] = SyncResultCategory.duplicatedIdentity;
+
+    await completeSession();
+
+    expect(statusStore.results[initiator.memberId], SyncResultCategory.duplicatedIdentity);
   });
 
   test('an incoming session is refused as preparing while the upgrade is pending and the job is restarted', () async {
